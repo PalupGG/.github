@@ -1,8 +1,8 @@
-# SanctuaryGG/.github — the org CI backbone
+# PalupGG/.github — the org CI backbone
 
 Reusable workflows, called by every code repository, pinned by full SHA (fleet rule 5,
 ADR-PLT-0010 #3). Documentation of the whole pipeline lives in
-`SanctuaryGG/platform` → `docs/ci-cd.md` (ADR-PLT-0009 as amended by ADR-PLT-0013).
+`PalupGG/platform` → `docs/ci-cd.md` (ADR-PLT-0009 as amended by ADR-PLT-0013).
 
 ## What is here
 
@@ -29,7 +29,7 @@ permissions: { contents: read }
 concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }
 jobs:
   fleet:
-    uses: SanctuaryGG/.github/.github/workflows/fleet-ci.yml@<full-commit-sha>
+    uses: PalupGG/.github/.github/workflows/fleet-ci.yml@<full-commit-sha>
     secrets: inherit
 ```
 
