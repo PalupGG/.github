@@ -10,14 +10,13 @@ ADR-PLT-0025).
 | Path | What |
 |---|---|
 | `.github/workflows/fleet-ci.yml` | The reusable workflow: the five gates (boundary selftest, boundary gate — service or kernel role, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) on the pinned toolchain, with the `FLEET_TOKEN` kernel fetch wired through the git CLI credential helper — plus an opt-in `postgres:17-alpine` service for database-backed suites, the Worker rail (`worker-tests` + `worker-smoke`), and an input-gated `edge-smoke` leg that curls a deployed `/healthz` through the WAN. |
-| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows: plain, Postgres and Worker fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), and `matrix-proof` asserts all of it from the run's job list. |
+| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on hosted `ubuntu-latest` (the pool never serves this public repo — #49, fixed by #79): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), and `matrix-proof` asserts the matrix from the run's job list and — statically — that every reusable runner default is a non-empty JSON array (the #62 vanish class). |
 | `.github/workflows/fleet-e2e.yml` | The application-level e2e workflow: builds the calling repo's crate, boots the real server (`cargo run`, background), waits for the health path, runs the repo's e2e suite against the live process — with the same `FLEET_TOKEN` wiring and `postgres:17-alpine` opt-in as fleet-ci. |
 | `.github/workflows/fleet-worker.yml` | The assets-Worker deploy workflow: builds the caller's static assets (`build_command`), validates the bundle with `wrangler deploy --dry-run`, uploads the export as the `<service>-dist` artifact, then (non-PR runs only) deploys it with `wrangler deploy` from the `[self-hosted, palupgg-ci]` pool into the GitHub environment (default `staging`). Wrangler owns the script, assets, and version; DNS, the tunnel, WAF, and the custom domain stay in Terraform Cloud (gitops/edge). |
 | `.github/workflows/fleet-worker-promote.yml` | Build once, promote the artifact (ADR-PLT-0025): three modes on one ladder — `build` (deterministic tar, sha256 digest, `versions upload` + `versions deploy <id>@100%`, 90-day artifact retention), `promote` (re-downloads the artifact from the source run and refuses on digest mismatch — same bytes, a different `worker_name`, never a rebuild), `rollback` (`wrangler rollback <version_id>`) — and outputs the deployed `version_id`. Worker Versions are scoped to one script, so the artifact digest is the identity that travels. |
 | `.github/workflows/fleet-worker-code.yml` | The bundle-Worker executor (ADR-PLT-0028 §2): four modes — `build`, `promote` (digest-pinned), `reconcile` (version-id, same environment), `rollback` — for Rust Workers deployed from a `worker-build --release` bundle. Resolves and patches the D1 `database_id` at deploy time (the committed placeholder never becomes a real id in any tree; create only when absent), applies D1 migrations before the deploy, and asserts `workers_dev`/`preview_urls` are explicitly false in the config before anything publishes (ADR-PLT-0027 §5). Chat's hand-run `deploy.yml` is a thin caller of this workflow now: `chat` `.github/workflows/deploy.yml` calls it. |
 | `.github/workflows/fleet-image.yml` | The container image: builds a static `x86_64-unknown-linux-musl` release binary outside Docker (the kernel fetch rides `FLEET_TOKEN` through the git CLI and never enters a build layer), then packages and pushes `ghcr.io/palupgg/<service>:main-<sha>` with `packages: write` granted to this job alone. |
 | `.github/workflows/fleet-release.yml` | The release half (ADR-PLT-0009/0013): on a `vX.Y.Z` tag — any other ref is refused — it re-runs the full gate suite on the tagged commit, builds the release profile, and publishes a GitHub Release with generated notes, leaving an existing release untouched. |
-| `.github/workflows/runner-probe.yml` | The pool probe: on a push to main it runs one job per pool and prints what the gates assume — PyYAML and `jq` on `palupgg-ci`, Docker Compose and the musl toolchain on `palupgg-build`. |
 | `.github/workflows/fleet-baseline.yml` | The baseline orchestrator (ADR-PLT-0028; caller `PalupGG/gitops`, record `releases/<environment>.yaml` there): `plan` reads the record and decides per component (deploy desired, or rollback to a ref / `previous`) via `scripts/baseline.py`, ordered by `releases/baseline-order.yaml`, with an actor allowlist gating prod; `apply` dispatches each component's executor sequentially, fail-fast, collecting the child run and its Worker version; `record` writes observed/previous back, commits, and publishes the release on a tag. Rollback is a first-class mode: it prefers the recorded version-id restore and only falls back to a digest-pinned promote. |
 | `runner/README.md` | The pool's runbook: two org-level replicas carrying the `palupgg-ci` label, the founder-only apply sequence (the label proven before any caller flips `runs-on`) and the one-hour registration token. |
 | `runner/runner-statefulset.yaml` | The pool itself: a headless Service plus a PVC-backed two-replica StatefulSet on the owned cluster, applied by a founder, never by an agent. |
@@ -92,8 +91,11 @@ a clean run while catching a seeded diff — plus DEC-0011 (nightly export to R2
 and recorded restore, reconciliation read by a human, human approval on every movement).
 Until that record changes, no matrix leg runs the ledger's gates without Postgres.
 
-The selftest is meant to prove the matrix on every push to main; it has not had a green run
-yet (#49). The fixtures are in place: the `postgres-fixture` caller must run `gates-postgres`
+The selftest is meant to prove the matrix on every push to main. #79 moved its legs off the
+pool onto hosted `ubuntu-latest` (the pool never serves this public repo — #49's cause,
+closed); it has not had a green run yet: the first hosted run (46991417415) ended cancelled
+with `image-compose-check / image` and `matrix-proof` red. The fixtures are in place: the
+`postgres-fixture` caller must run `gates-postgres`
 and skip `gates`, the `worker-fixture` must run `gates` + `worker-smoke` and skip
 `gates-postgres`, and `matrix-proof` reads the run's job list and fails on any deviation.
 
@@ -175,12 +177,22 @@ Two self-hosted pools, both registered at the org level, so a caller names a poo
 machine; GitHub-hosted `ubuntu-latest` remains only as an override:
 
 - `palupgg-ci` — the cluster pool (`runner/`: a headless Service and a two-replica StatefulSet
-  with no Docker): the Worker deploy and version jobs, the selftest's bash legs and the pool
-  probe.
+  with no Docker): the Worker deploy and version jobs of the three Worker ladders.
 - `palupgg-build` — one host with Docker and the musl toolchain, and the default `runs-on` of
   every gate input in `fleet-ci`, `fleet-e2e`, `fleet-image`, `fleet-release` and the two
   Worker ladders since 2026-11-22. The image job needs it for musl, the Postgres twin for
   Docker.
+
+The pool never serves THIS repository: it is the org's only public repo and the runner group
+is `allows_public_repositories: false` (ADR-PLT-0015 #3 keeps the pool private-only; GitHub
+enforces the record — pool-labelled jobs here queue for 24h+ and are cancelled, issue #49).
+Every workflow that triggers here (selftest) pins GitHub-hosted `ubuntu-latest` explicitly —
+hosted minutes are unmetered for a public repository, and ADR-PLT-0015 #2 records that
+execution starts on hosted runners. The reusable workflows' runner defaults stay
+`["self-hosted", "palupgg-build"]` for the private callers that omit `runs-on`; a runtime
+proof of a callee default is impossible here, so the selftest asserts statically that every
+reusable runner default is a non-empty JSON array (the issue #62 vanish class) and the
+private callers prove the default path in reality.
 
 `runs-on` is a JSON array *string*, not a bare label: a job reads it with `fromJSON()`, so a
 caller overrides a default with

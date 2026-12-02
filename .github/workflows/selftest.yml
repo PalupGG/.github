@@ -1,3 +1,18 @@
+# Composition selftest for the reusable workflows, run in THIS repository.
+#
+# Scheduling truth (issue #49, measured 2026-11-26): the org's self-hosted pool never
+# serves this repository — this is the org's only PUBLIC repository and the runner group
+# is `allows_public_repositories: false` (ADR-PLT-0015 #3 keeps the pool private-only;
+# GitHub enforces the record: jobs on pool labels here queue 24h+ and are cancelled,
+# runs 45393012359 and 45740868134). Every leg therefore pins GitHub-hosted
+# `ubuntu-latest` explicitly — ADR-PLT-0015 #2 (execution starts on hosted runners) and
+# the founder's recommended option 1 on the issue. Hosted minutes are unmetered for a
+# public repository. The former runtime default-path legs (image-default,
+# release-default) are gone: a callee-default leg resolves to pool labels and can never
+# run here. The #62 defect class they guarded (a non-JSON runs-on default making
+# fromJSON() throw at job setup and silently vanishing the composed job) is asserted
+# statically in matrix-proof instead; the default path stays runtime-proven by the
+# private callers that ride the pool.
 name: selftest
 on:
   push:
@@ -22,25 +37,13 @@ jobs:
   image-compose-check:
     # Same proof for fleet-image: the job must START and fail at a real step (no
     # Cargo.toml in this repo) — that is composition proven, not a broken callee.
+    # Hosted explicitly: the pool cannot serve this public repository (issue #49).
     uses: PalupGG/.github/.github/workflows/fleet-image.yml@main
     permissions:
       contents: read  # a job-level permissions block is exhaustive: grant everything the callee needs
       packages: write # reusable workflows cannot elevate: the caller must grant what the callee needs
     with:
-      runs-on: '["self-hosted", "palupgg-ci"]'  # string input: fleet-image/fleet-release take a JSON-array STRING (matrix-proof keeps the bare array)
-      service: selftest
-  image-default-compose-check:
-    # Issue #62: NO runs-on at all — the caller must fall through to the callee's
-    # default, which is a JSON-array STRING. A default that is not JSON makes
-    # fromJSON() throw at job setup and the composed job silently vanishes from the
-    # run (ledger's image leg did exactly that). In this repo the job must exist and
-    # fail at a real step (no Cargo.toml; the build pool has no passwordless sudo),
-    # which is composition proven; matrix-proof asserts it below.
-    uses: PalupGG/.github/.github/workflows/fleet-image.yml@main
-    permissions:
-      contents: read  # a job-level permissions block is exhaustive: grant everything the callee needs
-      packages: write # reusable workflows cannot elevate: the caller must grant what the callee needs
-    with:
+      runs-on: '["ubuntu-latest"]'  # JSON-array STRING input, hosted explicitly (#49)
       service: selftest
   release-compose-check:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -48,22 +51,17 @@ jobs:
     permissions:
       contents: write # reusable workflows cannot elevate: the caller must grant what the callee needs
     with:
-      runs-on: '["self-hosted", "palupgg-ci"]'  # string input: fleet-image/fleet-release take a JSON-array STRING (matrix-proof keeps the bare array)
-  release-default-compose-check:
-    # Issue #62, release half: NO runs-on — same default-pool proof as
-    # image-default-compose-check. Tag-only, like release-compose-check; on a tag
-    # the composed job exists and fails at a real step here (no scripts/, no
-    # Cargo.toml), which matrix-proof asserts on tag refs.
-    if: startsWith(github.ref, 'refs/tags/v')
-    uses: PalupGG/.github/.github/workflows/fleet-release.yml@main
-    permissions:
-      contents: write # reusable workflows cannot elevate: the caller must grant what the callee needs
+      runs-on: '["ubuntu-latest"]'  # JSON-array STRING input, hosted explicitly (#49)
   postgres-fixture:
     # Issue #36 fixture caller on the Postgres rail: `gates` must be SKIPPED and
     # `gates-postgres` must RUN (it fails at the boundary gate here — no scripts/ —
-    # which is composition proven, same convention as compose-check above).
+    # which is composition proven, same convention as compose-check above). Two
+    # labels because the twin reads its own input: `runs-on` for `gates` (skipped
+    # here anyway) and `postgres-runs-on` for `gates-postgres`.
     uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
     with:
+      runs-on: '["ubuntu-latest"]'
+      postgres-runs-on: '["ubuntu-latest"]'
       postgres: true
   worker-fixture:
     # Issue #36 fixture caller on the Worker rail (chat's shape): `gates` and
@@ -71,6 +69,7 @@ jobs:
     # is environment-only, so it can go green inside this repo.
     uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
     with:
+      runs-on: '["ubuntu-latest"]'
       worker-tests: true
   edge-smoke-pass:
     # The positive edge smoke against the org's real deployed edge: web's gated
@@ -79,6 +78,7 @@ jobs:
     # a runner egress the WAF does not allowlist, or a blip, warns and continues.
     uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
     with:
+      runs-on: '["ubuntu-latest"]'
       edge-smoke-url: https://proto.palup.gg/healthz
       edge-smoke-version: ok
   edge-smoke-wrong-url:
@@ -86,6 +86,7 @@ jobs:
     # so the smoke must fail — proving it is not vacuously green.
     uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
     with:
+      runs-on: '["ubuntu-latest"]'
       edge-smoke-url: https://example.com/healthz
       edge-smoke-version: ok
   edge-smoke-stale-version:
@@ -93,6 +94,7 @@ jobs:
     # an HTML body that does not contain the expected marker.
     uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
     with:
+      runs-on: '["ubuntu-latest"]'
       edge-smoke-url: https://example.com/
       edge-smoke-version: palupgg-selftest-expected-version-marker
   edge-smoke-no-answer:
@@ -100,6 +102,7 @@ jobs:
     # must NOT fail the leg — timeout + continue, per the edge smoke contract.
     uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
     with:
+      runs-on: '["ubuntu-latest"]'
       edge-smoke-url: https://palupgg-selftest-no-such-host.invalid/healthz
       edge-smoke-version: ok
   matrix-proof:
@@ -107,19 +110,23 @@ jobs:
     # which legs ran and which the matrix skipped. `always()` because several
     # composed jobs are SUPPOSED to fail here (the boundary gate has no scripts/
     # in this repo); their conclusions are the evidence, not a red run.
+    # Hosted explicitly: the pool cannot serve this public repository (issue #49;
+    # the old "hosted minutes quota" reason is dead — hosted minutes are unmetered
+    # for a public repo). The runtime default-path legs (image-default,
+    # release-default) were removed with #49 — a callee-default leg resolves to
+    # pool labels and can never run here; the #62 vanish class is asserted
+    # statically below instead.
     if: always()
     needs:
       - compose-check
       - image-compose-check
-      - image-default-compose-check
-      - release-default-compose-check
       - postgres-fixture
       - worker-fixture
       - edge-smoke-pass
       - edge-smoke-wrong-url
       - edge-smoke-stale-version
       - edge-smoke-no-answer
-    runs-on: [self-hosted, palupgg-ci]  # hosted minutes quota; bash-only selftests
+    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
     permissions:
       contents: read
       actions: read # the job-list endpoint needs it; everything else stays contents: read
@@ -128,6 +135,44 @@ jobs:
       RUN_ID: ${{ github.run_id }}
       REPO: ${{ github.repository }}
     steps:
+      - name: Checkout (the reusable workflow sources, for the default-shape check)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Assert every reusable runner default is a non-empty JSON array (#62 class)
+        run: |
+          set -euo pipefail
+          # Issue #62: a runs-on default that is not a JSON array makes fromJSON()
+          # throw at job setup and the composed job VANISHES silently — green run,
+          # missing leg. The runtime default-path legs cannot run here (issue #49:
+          # the pool never serves this public repo), so the defect class is pinned
+          # statically instead; house style is a single-quoted JSON-array default.
+          check_default() { # <file> <input-name>
+            local file=".github/workflows/$1" input="$2" val
+            val=$(awk -v inp="$input" '
+              $0 == "      " inp ":" { want=1; next }
+              want && $0 ~ /^        default: / {
+                sub(/^        default: /, ""); print; exit }
+            ' "$file" | sed -e "s/^'//" -e "s/'$//")
+            if [ -z "$val" ]; then
+              echo "::error::$1: no default found for input '$input'"; exit 1
+            fi
+            if ! jq -e 'type == "array" and length > 0' >/dev/null 2>&1 <<<"$val"; then
+              echo "::error::$1: '$input' default is not a non-empty JSON array: $val"
+              echo "::error::a non-JSON default makes fromJSON() throw at job setup and the composed job vanish silently (issue #62)"
+              exit 1
+            fi
+            echo "ok: $1 $input default is a JSON array: $val"
+          }
+          check_default fleet-ci.yml runs-on
+          check_default fleet-ci.yml postgres-runs-on
+          check_default fleet-e2e.yml runs-on
+          check_default fleet-e2e.yml postgres-runs-on
+          check_default fleet-image.yml runs-on
+          check_default fleet-release.yml runs-on
+          check_default fleet-worker.yml build_runner
+          check_default fleet-worker-code.yml build_runner
+          check_default fleet-worker-promote.yml build_runner
+
       - name: Assert the matrix and the edge smoke from the run's job list
         run: |
           set -euo pipefail
@@ -155,15 +200,8 @@ jobs:
           ran "worker-fixture / gates"
           expect "worker-fixture / gates-postgres" skipped
           expect "worker-fixture / worker-smoke" success
-          echo "== the default-pool compose proofs (#62: runs-on omitted) =="
-          expect "image-default-compose-check / image" failure
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            expect "release-default-compose-check / release" failure
-          else
-            # tag-only fixture, like release-compose-check; its absence off tags is
-            # the documented matrix, not a vanished job
-            echo "release-default-compose-check is tag-only; not asserted on $GITHUB_REF"
-          fi
+          echo "== the explicit-label image compose proof (#49: hosted, no pool) =="
+          ran "image-compose-check / image"
           echo "== the edge smoke =="
           expect "edge-smoke-pass / edge-smoke" success
           expect "edge-smoke-wrong-url / edge-smoke" failure
