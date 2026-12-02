@@ -121,7 +121,7 @@ Inputs (mirroring fleet-ci's conventions):
 
 | Input | Default | What |
 |---|---|---|
-| `runs-on` | `ubuntu-latest` | Runner label, same as fleet-ci. |
+| `runs-on` | `'["self-hosted","palupgg-build"]'` | JSON-array runner labels, same as fleet-ci. |
 | `postgres` | `false` | Boot a `postgres:17-alpine` service beside the app (same shape as fleet-ci's opt-in). |
 | `postgres-env` | `DATABASE_URL` | Env var the app and e2e suite read the connection URL from; set to the service URL when `postgres` is true. |
 | `postgres-database` | `test` | Database the service creates and the URL points at. |
@@ -156,9 +156,16 @@ jobs:
 
 ## Runner labels
 
-Until the self-hosted pool exists, callers omit `runs-on` and jobs execute on GitHub-hosted
-`ubuntu-latest` (metered minutes). When the cluster runner is live, the flip is one line per
-caller: `with: { runs-on: "[self-hosted, sanctuary-ci]" }` — or a change of the default here.
+The self-hosted pool never serves THIS repository: it is the org's only public repo and the
+runner group is `allows_public_repositories: false` (ADR-PLT-0015 #3 keeps the pool
+private-only; GitHub enforces the record — pool-labelled jobs here queue for 24h+ and are
+cancelled, issue #49). Every workflow that triggers here (selftest) pins GitHub-hosted
+`ubuntu-latest` explicitly — hosted minutes are unmetered for a public repository, and
+ADR-PLT-0015 #2 records that execution starts on hosted runners. The reusable workflows'
+runner defaults stay `["self-hosted", "palupgg-build"]` for the private callers that omit
+`runs-on`; a runtime proof of a callee default is impossible here, so the selftest asserts
+statically that every reusable runner default is a non-empty JSON array (the issue #62
+vanish class) and the private callers prove the default path in reality.
 
 ## Rules that apply to this repository
 
