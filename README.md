@@ -1,8 +1,8 @@
 # PalupGG/.github — the org CI backbone
 
 Reusable workflows, called by every code repository, pinned by full SHA (fleet rule 5,
-ADR-PLT-0010 #3). Documentation of the whole pipeline lives in
-`PalupGG/platform` → `docs/ci-cd.md` (ADR-PLT-0009 as amended by ADR-PLT-0015 and
+ADR-PLT-0010 #3). The pipeline's decision record lives in
+`PalupGG/platform` → `docs/adr/` (ADR-PLT-0009 as amended by ADR-PLT-0015 and
 ADR-PLT-0025).
 
 ## What is here
@@ -74,7 +74,7 @@ never a weakened or copy-pasted workflow), and the Worker rail is `worker-tests`
 | `kernel` | `kernel-role: true` | `gates` (boundary gate in kernel role) |
 | `identity` | none | `gates` |
 | `marketplace` | `runs-on` | `gates` |
-| `ledger` | `postgres: true`, `runs-on`, `postgres-runs-on` | `gates-postgres` |
+| `ledger` | `postgres: true`, `runs-on`, `postgres-runs-on`, `postgres-env: LEDGER_DATABASE_URL` | `gates-postgres` |
 | `chat` | `worker-tests: true` | `gates` + `worker-smoke` — no Postgres service (ADR-PLT-0030) |
 | `rooms` | `worker-tests: true`, `runs-on` | `gates` + `worker-smoke` |
 | `mail` | `worker-tests: true`, `runs-on` | `gates` + `worker-smoke` |
