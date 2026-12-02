@@ -107,6 +107,38 @@ jobs:
       - name: Gate — tests
         run: cargo test
 
+      # Coverage (issue #44; platform/docs/testing.md records the ratchet, this
+      # workflow makes it run): measure line coverage on every run, write the
+      # summary line to the job summary, and enforce the floor the repo sets in
+      # its own coverage.toml (AGENTS §3: a threshold only goes up). No file yet
+      # = informational only; floors land in the repos, money/auth (ledger,
+      # marketplace, identity) first. PRs additionally get the only-rises
+      # ratchet against the base branch's coverage.toml. Keep this leg in
+      # lockstep between the twins below.
+      - name: Install cargo-llvm-cov (pinned)
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-llvm-cov@0.9.2
+
+      - name: Gate — coverage floor (cargo llvm-cov)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rustup component add llvm-tools-preview
+          cargo llvm-cov --lcov --output-path "$RUNNER_TEMP/cov.lcov"
+          base=""
+          # The base file comes through the API, not git: the job's global
+          # credential helper speaks FLEET_TOKEN (kernel-scoped) for github.com,
+          # so a same-repo `git fetch` of the base would be refused there.
+          if [ -n "${BASE_SHA:-}" ]; then
+            if gh api "repos/$GITHUB_REPOSITORY/contents/coverage.toml?ref=$BASE_SHA" --jq '.content' 2>/dev/null | base64 -d > "$RUNNER_TEMP/base-coverage.toml"; then
+              base="$RUNNER_TEMP/base-coverage.toml"
+            fi
+          fi
+          sh scripts/coverage-gate.sh "$RUNNER_TEMP/cov.lcov" coverage.toml "$base" | tee "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
   worker-smoke:
     # The environment proof, independent of any service: a throwaway JS Worker must
     # answer /healthz and echo one WebSocket message under `wrangler dev`. A service
@@ -279,3 +311,27 @@ jobs:
 
       - name: Gate — tests
         run: cargo test
+
+      - name: Install cargo-llvm-cov (pinned)
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-llvm-cov@0.9.2
+
+      - name: Gate — coverage floor (cargo llvm-cov)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rustup component add llvm-tools-preview
+          cargo llvm-cov --lcov --output-path "$RUNNER_TEMP/cov.lcov"
+          base=""
+          # The base file comes through the API, not git: the job's global
+          # credential helper speaks FLEET_TOKEN (kernel-scoped) for github.com,
+          # so a same-repo `git fetch` of the base would be refused there.
+          if [ -n "${BASE_SHA:-}" ]; then
+            if gh api "repos/$GITHUB_REPOSITORY/contents/coverage.toml?ref=$BASE_SHA" --jq '.content' 2>/dev/null | base64 -d > "$RUNNER_TEMP/base-coverage.toml"; then
+              base="$RUNNER_TEMP/base-coverage.toml"
+            fi
+          fi
+          sh scripts/coverage-gate.sh "$RUNNER_TEMP/cov.lcov" coverage.toml "$base" | tee "${GITHUB_STEP_SUMMARY:-/dev/null}"

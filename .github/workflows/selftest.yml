@@ -34,6 +34,19 @@ jobs:
     uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
     with:
       runs-on: '["ubuntu-latest"]'
+  coverage-logic:
+    # Issue #44: the coverage gate's floor + only-rises logic, proven against
+    # synthetic lcov and coverage.toml fixtures. Pure sh + awk: no cargo, no
+    # network, green in this repository — the `cargo llvm-cov` step itself is
+    # runtime-proven by the private callers, like every gate default path.
+    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Coverage gate logic against synthetic fixtures
+        run: sh scripts/coverage-test.sh
+
   image-compose-check:
     # Same proof for fleet-image: the job must START and fail at a real step (no
     # Cargo.toml in this repo) — that is composition proven, not a broken callee.
@@ -119,6 +132,7 @@ jobs:
     if: always()
     needs:
       - compose-check
+      - coverage-logic
       - image-compose-check
       - postgres-fixture
       - worker-fixture
@@ -173,6 +187,23 @@ jobs:
           check_default fleet-worker-code.yml build_runner
           check_default fleet-worker-promote.yml build_runner
 
+          # Issue #44: the coverage floor leg must exist in BOTH twins. The twin
+          # pattern has no conditional `services:` — a leg in only one twin would
+          # silently leave the other rail unmeasured (the keep-in-lockstep rule
+          # in the gates-postgres comment).
+          n=$(grep -c 'Gate — coverage floor (cargo llvm-cov)' .github/workflows/fleet-ci.yml || true)
+          if [ "$n" -ne 2 ]; then
+            echo "::error::fleet-ci.yml: the coverage gate step appears $n times, expected 2 (one per twin: gates and gates-postgres)"
+            exit 1
+          fi
+          echo "ok: the coverage gate step is present in both twins"
+          n=$(grep -c 'scripts/coverage-gate.sh' .github/workflows/fleet-ci.yml || true)
+          if [ "$n" -ne 2 ]; then
+            echo "::error::fleet-ci.yml: scripts/coverage-gate.sh is wired $n times, expected 2 (one per twin)"
+            exit 1
+          fi
+          echo "ok: the coverage gate script is wired in both twins"
+
       - name: Assert the matrix and the edge smoke from the run's job list
         run: |
           set -euo pipefail
@@ -200,6 +231,8 @@ jobs:
           ran "worker-fixture / gates"
           expect "worker-fixture / gates-postgres" skipped
           expect "worker-fixture / worker-smoke" success
+          echo "== the coverage gate logic (issue #44) =="
+          expect "coverage-logic" success
           echo "== the explicit-label image compose proof (#49: hosted, no pool) =="
           ran "image-compose-check / image"
           echo "== the edge smoke =="
