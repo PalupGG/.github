@@ -236,5 +236,48 @@ if [ "$rc" -eq 1 ] && grep -q '"conclusion": "failure"' "$WORK/apply-failure.jso
   ok "T14 a child run concluding failure exits 1 and records the conclusion"
 else bad "T14 failing child rc=$rc: $out"; fi
 
+# ---- version_from_log (issue #58): the child prints wrangler's marker line for the
+# ---- version it deployed, and actions/checkout's post-step prints a fresh random UUID
+# ---- at the very end of the job. The last UUID is therefore never the deployed version.
+
+marker_id=11111111-2222-4333-8444-555555555555
+shapes=(
+  "   Worker Version ID: $marker_id"
+  "   Current Version ID: $marker_id"
+  "Deployed web version ($marker_id) at 100%"
+  "   Version(s):  (100%) $marker_id"
+)
+n=0
+# T15 -- each marker shape alone yields its id, with the checkout line printed after it
+for shape in "${shapes[@]}"; do
+  n=$((n+1))
+  d="$WORK/stub-marker$n"; mkdir -p "$d"
+  rid=$((7400+n))
+  printf '[{"id": %d, "offset_s": 0, "conclusion": "success"}]\n' "$rid" > "$d/runs-PalupGG.web.json"
+  cat > "$d/log-PalupGG.web-$rid.txt" <<EOF
+release\trelease\t2026-11-16T12:40:26.0000000Z $shape
+release\trelease\t2026-11-16T12:40:48.0000000Z  Temporarily overriding HOME='/data/work/_temp/66666666-7777-4888-8999-aaaaaaaaaaaa' before making global git config changes
+release\trelease\t2026-11-16T12:40:48.0000000Z  /data/work/_temp/git-credentials-bbbbbbbb-cccc-4ddd-8eee-ffffffffffff.config
+release\trelease\t2026-11-16T12:40:48.0000000Z  Removing credentials config '/data/work/_temp/git-credentials-bbbbbbbb-cccc-4ddd-8eee-ffffffffffff.config'
+EOF
+  out=$(stub_run "$d" apply --plan "$WORK/plan-real.json" --results "$WORK/apply-marker$n.json" 2>&1); rc=$?
+  if [ "$rc" -eq 0 ] && grep -q "\"worker_version\": \"$marker_id\"" "$WORK/apply-marker$n.json"; then
+    ok "T15.$n marker shape $n records the deployed Worker Version, not the later checkout UUID"
+  else bad "T15.$n marker shape $n rc=$rc got $(grep -o '"worker_version": "[^"]*"' "$WORK/apply-marker$n.json" 2>/dev/null): $out"; fi
+done
+
+# T16 -- a log whose only UUIDs are the checkout post-step: no marker, so no version id
+d="$WORK/stub-nomarker"; mkdir -p "$d"
+printf '[{"id": 7501, "offset_s": 0, "conclusion": "success"}]\n' > "$d/runs-PalupGG.web.json"
+cat > "$d/log-PalupGG.web-7501.txt" <<'EOF'
+release	release	2026-11-16T12:40:48.0000000Z  Temporarily overriding HOME='/data/work/_temp/66666666-7777-4888-8999-aaaaaaaaaaaa' before making global git config changes
+release	release	2026-11-16T12:40:48.0000000Z  /data/work/_temp/git-credentials-bbbbbbbb-cccc-4ddd-8eee-ffffffffffff.config
+release	release	2026-11-16T12:40:48.0000000Z  Removing credentials config '/data/work/_temp/git-credentials-bbbbbbbb-cccc-4ddd-8eee-ffffffffffff.config'
+EOF
+out=$(stub_run "$d" apply --plan "$WORK/plan-real.json" --results "$WORK/apply-nomarker.json" 2>&1); rc=$?
+if [ "$rc" -eq 0 ] && grep -q '"worker_version": ""' "$WORK/apply-nomarker.json"; then
+  ok "T16 a log with no marker line yields no version id (digest-pinned rollback stays open)"
+else bad "T16 no marker rc=$rc got $(grep -o '"worker_version": "[^"]*"' "$WORK/apply-nomarker.json" 2>/dev/null): $out"; fi
+
 echo "----"; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
