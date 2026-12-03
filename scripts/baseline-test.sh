@@ -16,6 +16,30 @@ stub_run() {
   STUB_DIR="$1" PATH="$HERE/test-stub:$PATH" GH_TOKEN=stub-token WAIT_SECONDS=20 \
     uv run --quiet --with pyyaml python "$HERE/baseline.py" "${@:2}"
 }
+# Assert a record's shape with the same PyYAML the script uses:
+# <file> <partial components, csv or empty> <web observed digest> <chat observed digest>
+assert_record() {
+  uv run --quiet --with pyyaml python - "$@" <<'PY'
+import sys, yaml
+
+f, partial_csv, web, chat = sys.argv[1:5]
+d = yaml.safe_load(open(f, encoding="utf-8"))
+obs = {n: ((c or {}).get("observed") or {}).get("digest")
+       for n, c in (d.get("components") or {}).items()}
+mark = (d.get("partial") or {}).get("components") if d.get("partial") else []
+want_mark = [c for c in partial_csv.split(",") if c]
+bad = []
+if mark != want_mark:
+    bad.append(f"partial={mark!r} want {want_mark!r}")
+for name, want in (("web", web), ("chat", chat)):
+    if obs.get(name) != want:
+        bad.append(f"{name} observed digest={obs.get(name)!r} want {want!r}")
+if bad:
+    raise SystemExit("; ".join(bad))
+print("partial=" + (",".join(mark) or "-") + " observed=" +
+      ",".join(f"{k}:{v}" for k, v in sorted(obs.items())))
+PY
+}
 
 mkdir -p "$WORK/releases"
 cd "$WORK"
@@ -208,8 +232,9 @@ EOF
 out=$(stub_run "$STUB" apply --plan "$WORK/plan-real.json" --results "$WORK/apply.json" 2>&1); rc=$?
 if [ "$rc" -eq 0 ] && grep -q '"run_id": 4242' "$WORK/apply.json" \
    && grep -q '32a8702c-aaaa-bbbb-cccc-000000000001' "$WORK/apply.json" \
+   && grep -q '"partial": false' "$WORK/apply.json" \
    && [ "$(wc -l < "$STUB/posts.jsonl")" -eq 1 ]; then
-  ok "T12 apply reports the run_id and worker_version of the child run it dispatched"
+  ok "T12 apply reports the run_id and worker_version of the child run it dispatched (nothing partial)"
 else bad "T12 apply against the stub rc=$rc posts=$(cat "$STUB/posts.jsonl" 2>/dev/null): $out"; fi
 
 # T13 -- record on a not-ok results.json writes nothing and exits 1
@@ -278,6 +303,108 @@ out=$(stub_run "$d" apply --plan "$WORK/plan-real.json" --results "$WORK/apply-n
 if [ "$rc" -eq 0 ] && grep -q '"worker_version": ""' "$WORK/apply-nomarker.json"; then
   ok "T16 a log with no marker line yields no version id (digest-pinned rollback stays open)"
 else bad "T16 no marker rc=$rc got $(grep -o '"worker_version": "[^"]*"' "$WORK/apply-nomarker.json" 2>/dev/null): $out"; fi
+
+# ---- partial baseline (issue #59): a fail-fast after a deploy leaves a MIXED
+# ---- environment, and ADR-PLT-0028 §6 says the record must say so: mark it
+# ---- `partial`, keep the successes, and refuse to promote from it.
+
+STUB_PARTIAL="$WORK/stub-partial"
+mkdir -p "$STUB_PARTIAL"
+printf '[{"id": 4242, "offset_s": 0, "conclusion": "success"}]\n' > "$STUB_PARTIAL/runs-PalupGG.web.json"
+printf '[{"id": 4343, "offset_s": 0, "conclusion": "failure"}]\n' > "$STUB_PARTIAL/runs-PalupGG.chat.json"
+
+printf 'order: [web, chat]\n' > releases/baseline-order.yaml
+cat > releases/prod.yaml <<'EOF'
+env: prod
+components:
+  web:
+    kind: worker
+    repo: PalupGG/web
+    executor: site-release.yml
+    desired: {version: 0.1.0, commit: aaa1111, digest: d222, build_run: '2'}
+    observed:
+      version: 0.1.0
+      commit: '0292562'
+      digest: d111
+      worker_version: 32a8702c-aaaa-bbbb-cccc-000000000001
+      deployed_at: '2026-11-16T17:23:51Z'
+      status: deployed
+    previous:
+      observed: {version: 0.0.9, commit: b000, digest: d000, status: deployed}
+  chat:
+    kind: worker
+    repo: PalupGG/chat
+    executor: site-release.yml
+    desired: {version: 0.2.0, commit: ccc3333, digest: d444, build_run: '3'}
+    observed:
+      version: 0.1.5
+      commit: c111
+      digest: d555
+      worker_version: 99999999-1111-4222-8333-444444444444
+      deployed_at: '2026-11-16T17:23:51Z'
+      status: deployed
+    previous:
+      observed: {version: 0.1.4, commit: c000, digest: d400, status: deployed}
+EOF
+run plan --env prod --mode deploy --file releases/prod.yaml --components changed \
+  > "$WORK/plan-partial.json" 2>/dev/null
+
+# T17 -- web deploys, chat fails: fail-fast stops the run, and the results say partial
+out=$(stub_run "$STUB_PARTIAL" apply --plan "$WORK/plan-partial.json" --results "$WORK/apply-partial.json" 2>&1); rc=$?
+if [ "$rc" -eq 1 ] && grep -q '"partial": true' "$WORK/apply-partial.json" \
+   && [ "$(grep -c '"conclusion": "success"' "$WORK/apply-partial.json")" -eq 1 ] \
+   && [ "$(grep -c '"conclusion": "failure"' "$WORK/apply-partial.json")" -eq 1 ] \
+   && [ "$(wc -l < "$STUB_PARTIAL/posts.jsonl")" -eq 2 ]; then
+  ok "T17 a fail-fast after a success flags the run partial (one success, one failure)"
+else bad "T17 partial apply rc=$rc $(grep -o '\"partial\": [a-z]*' "$WORK/apply-partial.json" 2>/dev/null): $out"; fi
+
+# T18 -- record on that partial results.json writes web's row and the mark, and exits 1
+cp releases/prod.yaml "$WORK/partial-record.yaml"
+out=$(run record --file "$WORK/partial-record.yaml" --results "$WORK/apply-partial.json" 2>&1); rc=$?
+facts=$(assert_record "$WORK/partial-record.yaml" chat d222 d555 2>&1); ar=$?
+if [ "$rc" -eq 1 ] && [ "$ar" -eq 0 ] && echo "$out" | grep -q "record marked partial: web deployed, chat not"; then
+  ok "T18 record after a partial apply writes the successes and the mark ($facts)"
+else bad "T18 partial record rc=$rc assert=$ar: $facts | $out"; fi
+
+# T19 -- a partial record is no promotion source: deploy is refused, saying how to leave it
+out=$(run plan --env prod --mode deploy --file "$WORK/partial-record.yaml" 2>&1); rc=$?
+if [ "$rc" -eq 1 ] && echo "$out" | grep -q "finish or roll back prod first"; then
+  ok "T19 plan refuses to deploy from a partial record"
+else bad "T19 partial plan guard rc=$rc: $out"; fi
+
+# T20 -- ...but rollback is the way out, so it still plans
+out=$(run plan --env prod --mode rollback --file "$WORK/partial-record.yaml" 2>&1); rc=$?
+if [ "$rc" -eq 0 ] && echo "$out" | grep -q '"mode": "rollback"'; then
+  ok "T20 a partial record still rolls back (the way out of a partial environment)"
+else bad "T20 partial rollback rc=$rc: $out"; fi
+
+# T21 -- a fully successful run clears the mark and writes both rows
+cat > "$WORK/results-full.json" <<'EOF'
+{"ok":true,"mode":"deploy","env":"prod","partial":false,"finished_at":"2026-11-16T21:00:00Z","results":[
+ {"name":"web","version":"0.1.0","commit":"aaa1111","digest":"d222","build_run":"2","run_id":4242,
+  "conclusion":"success","worker_version":"eeeeeeee-1111-4222-8333-444444444444"},
+ {"name":"chat","version":"0.2.0","commit":"ccc3333","digest":"d444","build_run":"3","run_id":4343,
+  "conclusion":"success","worker_version":"ffffffff-1111-4222-8333-444444444444"}]}
+EOF
+cp "$WORK/partial-record.yaml" "$WORK/cleared.yaml"
+out=$(run record --file "$WORK/cleared.yaml" --results "$WORK/results-full.json" 2>&1); rc=$?
+facts=$(assert_record "$WORK/cleared.yaml" "" d222 d444 2>&1); ar=$?
+if [ "$rc" -eq 0 ] && [ "$ar" -eq 0 ] && ! grep -q '^partial:' "$WORK/cleared.yaml"; then
+  ok "T21 a fully successful run clears the partial mark and writes both rows ($facts)"
+else bad "T21 clearing the mark rc=$rc assert=$ar: $facts | $out"; fi
+
+# T22 -- no success at all: nothing was deployed, so the record stays byte-identical
+cp "$WORK/partial-record.yaml" "$WORK/frozen-partial.yaml"
+before=$(sha256sum "$WORK/frozen-partial.yaml" | cut -d' ' -f1)
+cat > "$WORK/results-nosuccess.json" <<'EOF'
+{"ok":false,"mode":"deploy","env":"prod","partial":false,"finished_at":"2026-11-16T21:05:00Z",
+ "results":[{"name":"web","conclusion":"failure"}]}
+EOF
+out=$(run record --file "$WORK/frozen-partial.yaml" --results "$WORK/results-nosuccess.json" 2>&1); rc=$?
+after=$(sha256sum "$WORK/frozen-partial.yaml" | cut -d' ' -f1)
+if [ "$rc" -eq 1 ] && [ "$before" = "$after" ]; then
+  ok "T22 a run with no success writes nothing (byte-identical) and exits 1"
+else bad "T22 no-success record rc=$rc unchanged=$([ "$before" = "$after" ] && echo yes || echo no): $out"; fi
 
 echo "----"; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

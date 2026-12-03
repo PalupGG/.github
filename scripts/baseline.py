@@ -11,6 +11,14 @@ Subcommands
           [--components changed|all|a,b] [--dry-run]
   apply   --plan P [--dry-run]
   record  --file F --results R
+  notes   --plan P --results R --out F
+
+A run that stops mid-baseline (fail-fast after at least one success) is `partial`:
+`apply` says so in results.json, `record` writes the successes and a top-level
+`partial: {components: [...], at: ...}` mark and exits 1, and `plan --mode deploy`
+refuses a marked record ("finish or roll back <env> first"). A run that deploys
+every component removes the key rather than writing `partial: false`, so an
+unmarked record means "the whole baseline landed" (ADR-PLT-0028 §6).
 
 Exit codes: 0 ok, 1 refused/failed, 2 missing credential (fail-closed).
 """
@@ -118,6 +126,17 @@ def cmd_plan(args: argparse.Namespace) -> int:
     components = record.get("components") or {}
     if not components:
         raise SystemExit(f"{args.file}: no components")
+
+    # A partial record means the environment is mixed (a fail-fast left some
+    # components at the old bytes). It is not a promotion source: finish the run or
+    # roll back first (ADR-PLT-0028 §6). Rollback stays open — it is the way out.
+    if args.mode == "deploy" and record.get("partial"):
+        env = record.get("env") or args.env
+        missing = ", ".join((record.get("partial") or {}).get("components") or []) or "unknown"
+        raise SystemExit(
+            f"{args.file}: {env} is partial ({missing} not deployed) — "
+            f"finish or roll back {env} first"
+        )
 
     if args.mode == "rollback":
         if args.to_ref:
@@ -349,11 +368,16 @@ def cmd_apply(args: argparse.Namespace) -> int:
             ok = False
             break  # fail-fast: later components are untouched
 
+    succeeded = [r for r in results if r.get("conclusion") == "success"]
     payload = {
         "ok": ok,
         "mode": plan.get("mode"),
         "env": plan.get("env"),
-        "partial": ok and len(results) < len(components),
+        # partial = the run left a MIXED environment: this dispatch deployed at least
+        # one component and stopped before the rest did. A fail-fast always leaves
+        # `ok` false, so a count of successes is the only thing that can tell a
+        # partial run from one that changed nothing (ADR-PLT-0028 §6).
+        "partial": bool(succeeded) and len(succeeded) < len(components),
         "results": results,
         "finished_at": now(),
     }
@@ -379,13 +403,22 @@ def cmd_record(args: argparse.Namespace) -> int:
     if results.get("dry_run") or any(r.get("dry_run") for r in results.get("results") or []):
         print("dry-run: record untouched")
         return 0
-    if not results.get("ok"):
+
+    rows = results.get("results") or []
+    partial = bool(results.get("partial"))
+    not_deployed = [r["name"] for r in rows if r.get("conclusion") != "success"]
+    # A partial run (some components deployed, the next did not) IS a change to the
+    # environment: the successes get their observed row and the record carries the
+    # mark (ADR-PLT-0028 §6). Only a run that deployed nothing leaves it untouched.
+    if not results.get("ok") and not partial:
         print("run failed: record untouched (the environment is unchanged by us)", file=sys.stderr)
         return 1
+    if partial:
+        rows = [r for r in rows if r.get("conclusion") == "success"]
 
     components = record.setdefault("components", {})
     rolled_back_from = {}
-    for res in results.get("results") or []:
+    for res in rows:
         name = res["name"]
         comp = components.get(name) or {}
         old = comp.get("observed") or {}
@@ -411,6 +444,11 @@ def cmd_record(args: argparse.Namespace) -> int:
         }
         components[name] = comp
 
+    if partial:
+        record["partial"] = {"components": not_deployed, "at": results.get("finished_at") or now()}
+    else:
+        record.pop("partial", None)  # a run that deployed everything clears the mark
+
     record["updated_at"] = results.get("finished_at") or now()
     record["updated_by"] = os.environ.get("RECORDED_BY", "palupgg-bot")
     if rolled_back_from:
@@ -418,10 +456,16 @@ def cmd_record(args: argparse.Namespace) -> int:
 
     with open(args.file, "w", encoding="utf-8") as fh:
         need_yaml().safe_dump(record, fh, sort_keys=False, default_flow_style=False, width=100)
-    print(f"record updated: {args.file}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
             fh.write(f"record updated for `{record.get('env')}`\n")
+    if partial:
+        print(
+            f"record marked partial: {', '.join(r['name'] for r in rows) or 'nothing'} deployed, "
+            f"{', '.join(not_deployed)} not — {args.file}"
+        )
+        return 1
+    print(f"record updated: {args.file}")
     return 0
 
 
