@@ -241,6 +241,19 @@ jobs:
             if [ "$got" = "skipped" ] || [ "$got" = "null" ]; then echo "::error::job '$name' was skipped, expected to run"; exit 1; fi
             echo "ok: $name ran ($got) — it fails at the boundary gate here (no scripts/), which is the composition proof"
           }
+          # Issue #57, checked FIRST because it is the cause the per-job expects would
+          # otherwise report as a wrong conclusion (run 47206238721: cancelled siblings
+          # surfaced as "expected 'skipped'"). Inside a called workflow github.workflow is
+          # the CALLER's name, so a callee-level concurrency group puts every caller's jobs
+          # of one run in one group and cancel-in-progress drops all but the last. The
+          # callee declares no group; a cancelled row means one came back.
+          cancelled=$(awk -F'\t' '$2 == "cancelled" {print $1}' /tmp/jobs.tsv)
+          if [ -n "$cancelled" ]; then
+            echo "::error::jobs cancelled — sibling callers share a concurrency group:"
+            echo "$cancelled"
+            exit 1
+          fi
+          echo "ok: no job was cancelled"
           echo "== the matrix (which rail ran which legs) =="
           ran "compose-check / gates"
           ran "postgres-fixture / gates-postgres"
@@ -260,14 +273,3 @@ jobs:
           expect "edge-smoke-stale-version / edge-smoke" failure
           expect "edge-smoke-no-answer / edge-smoke" success
           echo "== no fixture weakened a gate: the skips above are the documented matrix, nothing else =="
-          # Issue #57: inside a called workflow github.workflow is the CALLER's name, so a
-          # callee-level concurrency group puts every caller's jobs of one run in one group
-          # and cancel-in-progress drops all but the last. The callee declares no group; a
-          # cancelled row here means one came back (or a caller's own group misfires).
-          cancelled=$(awk -F'\t' '$2 == "cancelled" {print $1}' /tmp/jobs.tsv)
-          if [ -n "$cancelled" ]; then
-            echo "::error::jobs cancelled — sibling callers share a concurrency group:"
-            echo "$cancelled"
-            exit 1
-          fi
-          echo "ok: no job was cancelled"
