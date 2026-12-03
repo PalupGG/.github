@@ -62,7 +62,16 @@ minutes; a pre-baked runner image would be faster but would move the toolchain v
 this repository and into the cluster.
 
 The SHA is bumped deliberately, in a PR, when the workflow changes — never a branch, never
-a floating tag.
+a floating tag. Callers move together: one wave, one target SHA — the `fleet-ci.yml` commit
+at `.github` `main` when the wave opens, recorded on the wave issue — and each caller is
+bumped in its own PR that is green on the new pin, because the caller is what proves the
+pin. A caller behind the target is a bug, not a preference: it silently misses every later
+fleet fix. The fleet block's wording of that rule is edited in `PalupGG/platform` and reaches
+every repository by sync wave (ADR-PLT-0010 #3); this section is the caller-facing half.
+
+The selftest in this repository is the one caller that does not pin: it calls the workflows
+at `@main` on purpose, composing the version that lands on `main`, where a SHA would freeze
+the proof against a past copy of itself.
 
 ## The rail matrix (issue #36)
 
