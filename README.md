@@ -46,6 +46,11 @@ jobs:
 
 The kernel repository adds `with: { kernel-role: true }`.
 
+The caller owns concurrency: `fleet-ci.yml` and `fleet-e2e.yml` declare no concurrency block,
+because inside a called workflow `github.workflow` is the caller's name and one group then cancels
+the sibling callers' jobs — the `concurrency:` line in the example above (and in the e2e example
+below) is what serialises a repository's own runs (issue #57).
+
 A repository with database-backed test suites opts in with
 `with: { postgres: true, postgres-env: <CONNECTION_ENV_VAR> }`: the same gates then run beside
 a `postgres:17-alpine` service (dummy job-local password, `pg_isready` health gate) with

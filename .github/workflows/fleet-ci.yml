@@ -47,10 +47,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: fleet-ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   gates:
     if: inputs.postgres == false
