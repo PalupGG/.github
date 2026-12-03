@@ -38,7 +38,15 @@ def need_yaml():
     return yaml
 
 ORDER_FILE = "releases/baseline-order.yaml"
-UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+# The version a child deployed or rolled back to is the id on wrangler's own marker
+# line, in one of these shapes. Any other UUID in the log (notably the credential file
+# actions/checkout's post-step removes as the job's last act) is not a version.
+VERSION_MARKER_RE = re.compile(
+    rf"(?:Worker Version ID:|Current Version ID:)\s*({UUID})"  # upload / promote
+    rf"|Deployed \S+ version \(({UUID})\) at 100%"  # deploy
+    rf"|Version\(s\):.*\(100%\)\s*({UUID})"  # versions list, status
+)
 
 
 # ---------------------------------------------------------------- helpers
@@ -260,12 +268,21 @@ def wait_for_run(repo: str, executor: str, started: float, timeout: int) -> dict
 
 
 def version_from_log(repo: str, run_id: int) -> str:
-    """The child prints `Worker Version ID: <uuid>`; that is the only channel today."""
+    """The Worker version the child deployed: the id on wrangler's marker line.
+
+    Reads the log the orchestrator already downloads, and only the marker shapes in
+    VERSION_MARKER_RE; the last such line wins. It never takes "the last UUID", because
+    actions/checkout's post-step prints a fresh random one as the job's final act.
+    ADR-PLT-0028 §4 asks for the live API instead — the follow-up, which needs the
+    Cloudflare read token `gitops` #51 names.
+    """
     try:
         log = gh("run", "view", str(run_id), "-R", repo, "--log")
     except RuntimeError:
         return ""
-    hits = UUID_RE.findall(log)
+    hits = [
+        m.group(1) or m.group(2) or m.group(3) for m in VERSION_MARKER_RE.finditer(log)
+    ]
     return hits[-1] if hits else ""
 
 
