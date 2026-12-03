@@ -9,8 +9,8 @@ ADR-PLT-0025).
 
 | Path | What |
 |---|---|
-| `.github/workflows/fleet-ci.yml` | The reusable workflow: the five gates (boundary selftest, boundary gate — service or kernel role, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) on the pinned toolchain, with the `FLEET_TOKEN` kernel fetch wired through the git CLI credential helper — plus an opt-in `postgres:17-alpine` service for database-backed suites, the Worker rail (`worker-tests` + `worker-smoke`), and an input-gated `edge-smoke` leg that curls a deployed `/healthz` through the WAN. |
-| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on hosted `ubuntu-latest` (the pool never serves this public repo — #49, fixed by #79): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), and `matrix-proof` asserts the matrix from the run's job list and — statically — that every reusable runner default is a non-empty JSON array (the #62 vanish class). |
+| `.github/workflows/fleet-ci.yml` | The reusable workflow: the five gates (boundary selftest, boundary gate — service or kernel role, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) on the pinned toolchain, with the `FLEET_TOKEN` kernel fetch wired through the git CLI credential helper — plus an opt-in `postgres:17-alpine` service for database-backed suites, the Worker rail (`worker-tests` + `worker-smoke`), an input-gated `edge-smoke` leg that curls a deployed `/healthz` through the WAN, and the coverage leg: a pinned `cargo-llvm-cov` measures line coverage on every run, writes the summary line to the job summary, and enforces the floor the repo sets in its root `coverage.toml` (`scripts/coverage-gate.sh`; only-rises ratchet against the PR base — issue #44). |
+| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on hosted `ubuntu-latest` (the pool never serves this public repo — #49, fixed by #79): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), `coverage-logic` proves the coverage gate's floor + only-rises logic against synthetic fixtures (#44), and `matrix-proof` asserts the matrix from the run's job list and — statically — that every reusable runner default is a non-empty JSON array (the #62 vanish class) and that the coverage leg stays in both twins. |
 | `.github/workflows/fleet-e2e.yml` | The application-level e2e workflow: builds the calling repo's crate, boots the real server (`cargo run`, background), waits for the health path, runs the repo's e2e suite against the live process — with the same `FLEET_TOKEN` wiring and `postgres:17-alpine` opt-in as fleet-ci. |
 | `.github/workflows/fleet-worker.yml` | The assets-Worker deploy workflow: builds the caller's static assets (`build_command`), validates the bundle with `wrangler deploy --dry-run`, uploads the export as the `<service>-dist` artifact, then (non-PR runs only) deploys it with `wrangler deploy` from the `[self-hosted, palupgg-ci]` pool into the GitHub environment (default `staging`). Wrangler owns the script, assets, and version; DNS, the tunnel, WAF, and the custom domain stay in Terraform Cloud (gitops/edge). |
 | `.github/workflows/fleet-worker-promote.yml` | Build once, promote the artifact (ADR-PLT-0025): three modes on one ladder — `build` (deterministic tar, sha256 digest, `versions upload` + `versions deploy <id>@100%`, 90-day artifact retention), `promote` (re-downloads the artifact from the source run and refuses on digest mismatch — same bytes, a different `worker_name`, never a rebuild), `rollback` (`wrangler rollback <version_id>`) — and outputs the deployed `version_id`. Worker Versions are scoped to one script, so the artifact digest is the identity that travels. |
@@ -23,6 +23,8 @@ ADR-PLT-0025).
 | `runner/network-policy.yaml` | The pool's egress-only NetworkPolicy: ingress default-denied from outside its namespace, egress limited to DNS and public HTTPS; inert on a CNI that does not enforce NetworkPolicy. |
 | `scripts/baseline.py` | The baseline orchestrator behind `fleet-baseline` (ADR-PLT-0028): `plan` turns the desired/observed difference into one ordered list, `apply` dispatches each component's executor fail-fast, `record` writes the result back; exit 2 when a credential is missing. |
 | `scripts/baseline-test.sh` | The orchestrator's local fixture harness (ADR-PLT-0028 V6): runs the real script against real YAML records in a throwaway git repo, PASS/FAIL per case. |
+| `scripts/coverage-gate.sh` | The coverage floor gate behind fleet-ci's coverage leg (#44): sums lcov `LH`/`LF` across the suite, reads the repo's root `coverage.toml` floor (`line = <percent>`), fails below it, and ratchets against the PR base's file — a lowered or withdrawn floor is exit 2 no matter the measured coverage. |
+| `scripts/coverage-test.sh` | The coverage gate's fixture harness (#44): runs the real script against synthetic lcov and `coverage.toml` fixtures, PASS/FAIL per case; green in this repository (no cargo, no network). |
 | `.github/actionlint.yaml` | actionlint's config: declares the `palupgg-ci` and `palupgg-build` self-hosted labels so the lint does not flag the `runs-on` values it cannot know. |
 
 ## How a repository calls it
@@ -116,6 +118,39 @@ curls it once, hard-bounded. The contract, each line proven by a selftest fixtur
 Empty `edge-smoke-url` (the default) skips the leg, so existing callers are unaffected. Today
 the fleet contract is `/healthz` → `ok`; a deploy version id fits `edge-smoke-version` once
 services expose one. Capturing the URL at deploy time landed in #21 (closed 2026-11-17).
+
+### Coverage floors — `coverage.toml` (issue #44)
+
+`fleet-ci` measures line coverage with a pinned `cargo-llvm-cov` (installed by
+`taiki-e/install-action`, pinned by full SHA) on every run, sums the lcov `LH`/`LF` across the
+whole suite, writes the summary line to the job summary, and enforces the floor the repository
+sets in its own root `coverage.toml` — via `scripts/coverage-gate.sh`, in both twins:
+
+```toml
+# Line-coverage floor (fleet AGENTS §3: a coverage threshold only goes up).
+# line = minimum line-coverage percent; omit the key (or the whole file) for
+# informational-only. A threshold change is its own PR with the reason and a
+# recovery plan.
+line = 88.5
+```
+
+- No `coverage.toml`, or no `line` key: informational — the percent is measured, reported in
+  the job summary, and nothing fails. This is the default for every repository; floors land
+  in the repos, money/auth (ledger, marketplace, identity) first.
+- Floor set: measured below it fails the gates job (exit 1); measured exactly at the floor
+  passes (fail-below, not fail-not-equal).
+- Only-rises: on PRs the gate reads the base branch's `coverage.toml` through the API (a
+  `git fetch` would ride the kernel-scoped `FLEET_TOKEN` credential helper and be refused)
+  and rejects a lowered or withdrawn floor with exit 2, regardless of the measured coverage.
+- A malformed floor value (`line = eighty`, or outside 0..100) is a hard error, never
+  silently informational.
+- The decision logic is proven by `scripts/coverage-test.sh` — the selftest's
+  `coverage-logic` leg — and the `cargo llvm-cov` step itself is runtime-proven by the
+  callers, like every gate default path.
+
+Until a repository lands its floor, the floor half of `platform/docs/testing.md`'s coverage
+paragraph is ahead of the code for that repository: one `coverage.toml` PR per repository,
+with the floor set just below its measured baseline (the job summary measures it first).
 
 ## Application-level e2e — `fleet-e2e.yml`
 
