@@ -47,6 +47,22 @@ jobs:
       - name: Coverage gate logic against synthetic fixtures
         run: sh scripts/coverage-test.sh
 
+  baseline-harness:
+    # Issue #56: the orchestrator's fixture harness only ran when a human
+    # remembered it. scripts/test-stub/gh stands in for the GitHub API, so the
+    # harness now proves apply (dispatch -> child run -> log) and record on a
+    # failed apply against fixtures — no network, no token.
+    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv (pinned; the harness runs the script through it)
+        run: python3 -m pip install --quiet 'uv==0.13.12'
+
+      - name: Baseline orchestrator fixture harness
+        run: bash scripts/baseline-test.sh
+
   image-compose-check:
     # Same proof for fleet-image: the job must START and fail at a real step (no
     # Cargo.toml in this repo) — that is composition proven, not a broken callee.
@@ -133,6 +149,7 @@ jobs:
     needs:
       - compose-check
       - coverage-logic
+      - baseline-harness
       - image-compose-check
       - postgres-fixture
       - worker-fixture
@@ -233,6 +250,8 @@ jobs:
           expect "worker-fixture / worker-smoke" success
           echo "== the coverage gate logic (issue #44) =="
           expect "coverage-logic" success
+          echo "== the baseline orchestrator harness (issue #56) =="
+          expect "baseline-harness" success
           echo "== the explicit-label image compose proof (#49: hosted, no pool) =="
           ran "image-compose-check / image"
           echo "== the edge smoke =="
