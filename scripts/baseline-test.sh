@@ -10,6 +10,12 @@ pass=0; fail=0
 ok()  { echo "PASS: $1"; pass=$((pass+1)); }
 bad() { echo "FAIL: $1"; fail=$((fail+1)); }
 run() { uv run --quiet --with pyyaml python "$HERE/baseline.py" "$@"; }
+# Same, with the child's `gh` replaced by scripts/test-stub/gh answering from $1
+# (issue #56): no network, and GH_TOKEN is a fixture string, never a real token.
+stub_run() {
+  STUB_DIR="$1" PATH="$HERE/test-stub:$PATH" GH_TOKEN=stub-token WAIT_SECONDS=20 \
+    uv run --quiet --with pyyaml python "$HERE/baseline.py" "${@:2}"
+}
 
 mkdir -p "$WORK/releases"
 cd "$WORK"
@@ -172,20 +178,63 @@ if [ $rc -eq 2 ] && echo "$out" | grep -q "refusing: BASELINE_TOKEN is not set";
   ok "T8 missing credential fails closed before any dispatch (exit 2)"
 else bad "T8 fail-closed rc=$rc: $out"; fi
 
-# T9 -- the version-id parser reads the child's log line
-uv run --quiet --with pyyaml python - <<'PY'
-import re
-UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-log = "...\nWorker Version ID: 32a8702c-aaaa-bbbb-cccc-000000000001\nDeployed prod-palupgg-web triggers\n"
-hits = UUID.findall(log)
-print("PASS: T9 version id parsed from the child log" if hits and hits[-1].startswith("32a8702c") else "FAIL: T9 parser")
-PY
-
 # T10 -- release notes carry the version-id rollback for each component
 run notes --plan "$WORK/plan.json" --results "$WORK/results.json" --out "$WORK/notes.md" >/dev/null 2>&1
 if grep -q "version_id=ffffffff-1111-2222-3333-444444444444" "$WORK/notes.md"; then
   ok "T10 release notes carry the version-id rollback command"
 else bad "T10 notes missing rollback: $(cat "$WORK/notes.md")"; fi
+
+# ---- stub `gh` cases (issue #56): apply talks to a child run, record handles a
+# ---- failed apply. Fixtures only: scripts/test-stub/gh never touches the network.
+
+STUB="$WORK/stub"
+mkdir -p "$STUB"
+cat > "$STUB/runs-PalupGG.web.json" <<'EOF'
+[{"id": 4242, "offset_s": 0, "conclusion": "success"}]
+EOF
+cat > "$STUB/log-PalupGG.web-4242.txt" <<'EOF'
+release	release	2026-11-16T12:40:48.2641988Z Worker Version ID: 32a8702c-aaaa-bbbb-cccc-000000000001
+EOF
+
+# T12 -- apply dispatches once, follows that child run, and reports its id and the
+# Worker version read from its log through version_from_log (stub list -> run -> log)
+cat > "$WORK/plan-real.json" <<'EOF'
+{"env":"prod","mode":"deploy","dry_run":false,"components":[
+ {"name":"web","kind":"worker","repo":"PalupGG/web","executor":"site-release.yml",
+  "environment":"prod","child_mode":"promote","version":"0.1.0","commit":"aaa1111",
+  "digest":"d222","build_run":"2","version_id":"",
+  "previous_version_id":"ffffffff-1111-2222-3333-444444444444","changed":true}]}
+EOF
+out=$(stub_run "$STUB" apply --plan "$WORK/plan-real.json" --results "$WORK/apply.json" 2>&1); rc=$?
+if [ "$rc" -eq 0 ] && grep -q '"run_id": 4242' "$WORK/apply.json" \
+   && grep -q '32a8702c-aaaa-bbbb-cccc-000000000001' "$WORK/apply.json" \
+   && [ "$(wc -l < "$STUB/posts.jsonl")" -eq 1 ]; then
+  ok "T12 apply reports the run_id and worker_version of the child run it dispatched"
+else bad "T12 apply against the stub rc=$rc posts=$(cat "$STUB/posts.jsonl" 2>/dev/null): $out"; fi
+
+# T13 -- record on a not-ok results.json writes nothing and exits 1
+cp releases/prod.yaml "$WORK/frozen.yaml"
+before=$(sha256sum "$WORK/frozen.yaml" | cut -d' ' -f1)
+cat > "$WORK/results-notok.json" <<'EOF'
+{"ok":false,"mode":"deploy","env":"prod","results":[{"name":"web","conclusion":"failure"}]}
+EOF
+out=$(run record --file "$WORK/frozen.yaml" --results "$WORK/results-notok.json" 2>&1); rc=$?
+after=$(sha256sum "$WORK/frozen.yaml" | cut -d' ' -f1)
+if [ "$rc" -eq 1 ] && [ "$before" = "$after" ]; then
+  ok "T13 record on a failed run leaves the record byte-identical and exits 1"
+else bad "T13 record not-ok rc=$rc unchanged=$([ "$before" = "$after" ] && echo yes || echo no): $out"; fi
+
+# T14 -- a child run that concludes failure fails the apply and lands in results.json
+STUB_FAIL="$WORK/stub-failure"
+mkdir -p "$STUB_FAIL"
+cat > "$STUB_FAIL/runs-PalupGG.web.json" <<'EOF'
+[{"id": 5151, "offset_s": 0, "conclusion": "failure"}]
+EOF
+out=$(stub_run "$STUB_FAIL" apply --plan "$WORK/plan-real.json" --results "$WORK/apply-failure.json" 2>&1); rc=$?
+if [ "$rc" -eq 1 ] && grep -q '"conclusion": "failure"' "$WORK/apply-failure.json" \
+   && grep -q '"ok": false' "$WORK/apply-failure.json"; then
+  ok "T14 a child run concluding failure exits 1 and records the conclusion"
+else bad "T14 failing child rc=$rc: $out"; fi
 
 echo "----"; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
