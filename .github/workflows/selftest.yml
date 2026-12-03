@@ -18,7 +18,7 @@ jobs:
     # and UI all agreed it was never created).
     uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
     with:
-      runs-on: '["ubuntu-latest"]'
+      runs-on: '["self-hosted", "palupgg-build"]'
   image-compose-check:
     # Same proof for fleet-image: the job must START and fail at a real step (no
     # Cargo.toml in this repo) — that is composition proven, not a broken callee.
