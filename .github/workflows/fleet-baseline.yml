@@ -168,7 +168,11 @@ jobs:
 
   record:
     needs: [plan, apply]
-    if: always() && needs.apply.result == 'success' && needs.plan.outputs.go == 'true'
+    # A failed apply is not "nothing to record": fail-fast can stop after a component
+    # already deployed, which is the mixed environment the record must mark `partial`
+    # (ADR-PLT-0028 §6). So `record` also runs after a failed apply — it writes only
+    # what deployed and exits 1, and the job stays red with it.
+    if: always() && needs.plan.outputs.go == 'true' && (needs.apply.result == 'success' || needs.apply.result == 'failure')
     runs-on: [self-hosted, palupgg-build]  # default pool (probe 44956767700)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -200,12 +204,20 @@ jobs:
           ENV: ${{ inputs.environment }}
         run: |
           set -euo pipefail
+          results=artifacts/baseline-results/results.json
+          if [ ! -f "$results" ]; then
+            echo "no results artifact: nothing to record (the run stopped before apply)"
+            exit 1
+          fi
+          # A partial run exits 1 and its record must still land, so the mark commits
+          # before the job goes red on that same code (§6).
+          rc=0
           python .tools/scripts/baseline.py record \
             --file "releases/$ENV.yaml" \
-            --results artifacts/baseline-results/results.json
+            --results "$results" || rc=$?
           if [ -z "$(git status --porcelain releases/)" ]; then
             echo "record unchanged"
-            exit 0
+            exit "$rc"
           fi
           git config user.name "palupgg-bot"
           git config user.email "bot@palupgg.invalid"
@@ -213,6 +225,7 @@ jobs:
           git commit -m "record($ENV): ${{ inputs.mode }} — ${{ inputs.reason || 'baseline promotion' }}"
           git pull --rebase origin main
           git push origin HEAD:main
+          exit "$rc"
 
       - name: Publish the release
         if: github.ref_type == 'tag' && inputs.dry_run == false
