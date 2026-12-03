@@ -48,10 +48,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: fleet-e2e-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   e2e:
     if: inputs.postgres == false
