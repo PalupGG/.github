@@ -9,7 +9,7 @@ ADR-PLT-0025).
 
 | Path | What |
 |---|---|
-| `.github/workflows/fleet-ci.yml` | The reusable workflow: the five gates (boundary selftest, boundary gate — service or kernel role, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) on the pinned toolchain, with the `FLEET_TOKEN` kernel fetch wired through the git CLI credential helper — plus an opt-in `postgres:17-alpine` service for database-backed suites, the Worker rail (`worker-tests` + `worker-smoke`), an input-gated `edge-smoke` leg that curls a deployed `/healthz` through the WAN, and the coverage leg: a pinned `cargo-llvm-cov` measures line coverage on every run, writes the summary line to the job summary, and enforces the floor the repo sets in its root `coverage.toml` (`scripts/coverage-gate.sh`; only-rises ratchet against the PR base — issue #44). |
+| `.github/workflows/fleet-ci.yml` | The reusable workflow: the five gates (boundary selftest, boundary gate — service or kernel role, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) on the pinned toolchain, with the `FLEET_TOKEN` kernel fetch wired through the git CLI credential helper — plus an opt-in `postgres:17-alpine` service for database-backed suites, the Worker rail (`worker-tests` + `worker-smoke`), an input-gated `edge-smoke` leg that curls a deployed `/healthz` through the WAN (with `edge-smoke-expect-fail` for the composition selftest's negative fixtures, #100), and the coverage leg: a pinned `cargo-llvm-cov` measures line coverage on every run, writes the summary line to the job summary, and enforces the floor the repo sets in its root `coverage.toml` (`scripts/coverage-gate.sh`; only-rises ratchet against the PR base — issue #44). |
 | `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on hosted `ubuntu-latest` (the pool never serves this public repo — #49, fixed by #79): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), `coverage-logic` proves the coverage gate's floor + only-rises logic against synthetic fixtures (#44), `baseline-harness` runs the baseline orchestrator's fixture harness on every push to main (#56), and `matrix-proof` asserts the matrix from the run's job list, fails on any job that concluded `cancelled` (the #57 sibling-caller collision), and — statically — checks that every reusable runner default is a non-empty JSON array (the #62 vanish class) and that the coverage leg stays in both twins. |
 | `.github/workflows/fleet-e2e.yml` | The application-level e2e workflow: builds the calling repo's crate, boots the real server (`cargo run`, background), waits for the health path, runs the repo's e2e suite against the live process — with the same `FLEET_TOKEN` wiring and `postgres:17-alpine` opt-in as fleet-ci. |
 | `.github/workflows/fleet-worker.yml` | The assets-Worker **build-and-validate** workflow: builds the caller's static assets (`build_command`), validates the bundle with `wrangler deploy --dry-run`, and uploads the export as the `<service>-dist` artifact. It deploys nothing — the `deploy` job went with #70 (skipped on every caller's `pull_request` event, and its smoke keyed on a `*.workers.dev` URL a compliant Worker never prints); deploying is `fleet-worker-promote.yml` (ADR-PLT-0028 §2). Wrangler owns the script, assets, and version; DNS, the tunnel, WAF, and the custom domain stay in Terraform Cloud (gitops/edge). |
@@ -114,11 +114,19 @@ Until that record changes, no matrix leg runs the ledger's gates without Postgre
 
 The selftest is meant to prove the matrix on every push to main. #79 moved its legs off the
 pool onto hosted `ubuntu-latest` (the pool never serves this public repo — #49's cause,
-closed); it has not had a green run yet: the first hosted run (46991417415) ended cancelled
-with `image-compose-check / image` and `matrix-proof` red. The fixtures are in place: the
-`postgres-fixture` caller must run `gates-postgres`
-and skip `gates`, the `worker-fixture` must run `gates` + `worker-smoke` and skip
-`gates-postgres`, and `matrix-proof` reads the run's job list and fails on any deviation.
+closed). The fixtures are in place: the `postgres-fixture` caller must run
+`gates-postgres` and skip `gates`, the `worker-fixture` must run `gates` + `worker-smoke` and
+skip `gates-postgres`, and `matrix-proof` reads the run's job list and fails on any deviation.
+
+Issue #100 — a workflow-only pull request has to be green, and a composed job's check-run
+cannot be neutralised from the caller (`continue-on-error` is invalid on a `uses:` job and
+leaves a plain job's rollup entry `FAILURE`; both measured 2026-12-04, runs 47326347242 and
+47326495921). So the caller declares the checkout it has:
+
+| Input | Default | What it does |
+|---|---|---|
+| `service-checkout` | `true` (`fleet-ci`, `fleet-image`) | `false` only in this repository: the legs that need a `Cargo.toml`/`scripts/` — `gates`, `gates-postgres`, `image` — are then **skipped**, never weakened. `selftest.yml` passes `false` on a `pull_request` and leaves it `true` on every other event, so those legs still run and fail at a real step on main. `matrix-proof` asserts the conclusion the event declares, and a job missing from the run's list still reds — the #62 vanish class is caught either way. |
+| `edge-smoke-expect-fail` | `false` (`fleet-ci`) | Inverts the smoke's verdict: the leg passes only when the URL or the marker is **rejected**, and reds when the smoke passes. This is how the two negative fixtures below stay in a green rollup without losing their assertion — the same classification a real caller fails on runs, and `matrix-proof` asserts those legs `success`. |
 
 ### Edge smoke — `edge-smoke-url` / `edge-smoke-version`
 
@@ -129,12 +137,14 @@ curls it once, hard-bounded. The contract, each line proven by a selftest fixtur
 | Case | Behavior |
 |---|---|
 | answered 200, body contains `edge-smoke-version` | pass (`edge-smoke-pass`) |
-| answered 404 or any other non-200 — wrong URL, broken deployment | fail (`edge-smoke-wrong-url`) |
-| answered 200, marker missing or stale | fail (`edge-smoke-stale-version`) |
+| answered 404 or any other non-200 — wrong URL, broken deployment | fail (`edge-smoke-wrong-url`; with `edge-smoke-expect-fail: true` the rejection is asserted and the leg passes) |
+| answered 200, marker missing or stale | fail (`edge-smoke-stale-version`; same expect-fail inversion) |
 | no answer within `--connect-timeout 10` / `--max-time 20` — network blip | `::warning`, continue (`edge-smoke-no-answer`); a blip never blocks CI |
 | 403 — runner egress not in the Cloudflare WAF allowlist | `::warning`, continue (same convention as the Worker ladder's smoke) |
 
-Empty `edge-smoke-url` (the default) skips the leg, so existing callers are unaffected. Today
+Empty `edge-smoke-url` (the default) skips the leg, so existing callers are unaffected.
+`edge-smoke-expect-fail` defaults to `false`: a caller that sets nothing keeps a rejection a
+red job. Today
 the fleet contract is `/healthz` → `ok`; a deploy version id fits `edge-smoke-version` once
 services expose one. Capturing the URL at deploy time landed in #21 (closed 2026-11-17).
 

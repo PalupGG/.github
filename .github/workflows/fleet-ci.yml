@@ -39,6 +39,14 @@ on:
         description: "Version marker the deployed /healthz body must contain when edge-smoke-url is set (today the fleet contract is 'ok'; a deploy version id fits once services expose one)"
         type: string
         default: ""
+      edge-smoke-expect-fail:
+        description: "Invert the smoke's verdict: pass only when the URL/marker is REJECTED (issue #100). Exists for the selftest's negative fixtures, whose red has to be a green rollup; false (the service contract) keeps a rejection a red job."
+        type: boolean
+        default: false
+      service-checkout:
+        description: "true (default) when the caller's checkout is a service tree with Cargo.toml and scripts/. false ONLY for the composition selftest in this repository, which has no service checkout: the legs that need one are then SKIPPED, never weakened, and the caller's own assertion job proves the skip is declared, not a vanished job (issue #100). No service caller may pass false."
+        type: boolean
+        default: true
     secrets:
       FLEET_TOKEN:
         description: "Read-only token that can fetch PalupGG/kernel (not needed in the kernel repository itself)"
@@ -49,7 +57,7 @@ permissions:
 
 jobs:
   gates:
-    if: inputs.postgres == false
+    if: inputs.postgres == false && inputs.service-checkout
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 45
     env:
@@ -197,7 +205,10 @@ jobs:
     # dependent, and exactly one gates leg always skips (the twin pattern below);
     # the leg is a read-only GET that must also stay exercisable standalone,
     # which is how the selftest calls it in THIS repo (whose gate jobs fail at
-    # the boundary step by design — no scripts/ here).
+    # the boundary step by design — no scripts/ here). `edge-smoke-expect-fail`
+    # (issue #100, default false) is the selftest's negative-fixture mode: the
+    # verdict is inverted so a rejection is the green outcome, and a vacuous pass
+    # fails the leg.
     if: inputs.edge-smoke-url != ''
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 5
@@ -206,11 +217,21 @@ jobs:
         env:
           EDGE_URL: ${{ inputs.edge-smoke-url }}
           EXPECTED: ${{ inputs.edge-smoke-version }}
+          EXPECT_FAIL: ${{ inputs.edge-smoke-expect-fail }}
         run: |
           set -euo pipefail
           # ONE curl, classified by the HTTP code it yields. `|| true` keeps the
-          # exit status in $code; the body lands in $body for the marker check.
-          # The rm -f first: a failed curl must not leave a PREVIOUS body behind.
+          # exit status in $code; the body lands in /tmp/healthz for the marker
+          # check. The rm -f first: a failed curl must not leave a PREVIOUS body
+          # behind.
+          #
+          # Issue #100: the CLASSIFICATION and the EXIT STATUS are split. `verdict`
+          # is `pass` or `reject:<why>`, and the case below decides the status, so
+          # the selftest's negative fixtures assert the same code path a caller
+          # fails on rather than running a second copy of it. A composed job's
+          # check-run cannot be neutralised from the caller (`continue-on-error` is
+          # invalid on a `uses:` job and leaves a plain job's rollup entry FAILURE —
+          # measured, run 47326495921), so the inversion has to live here.
           rm -f /tmp/healthz
           code=$(curl -sS -o /tmp/healthz -w '%{http_code}' --connect-timeout 10 --max-time 20 "$EDGE_URL" || true)
           body=$(cat /tmp/healthz 2>/dev/null || true)
@@ -218,31 +239,49 @@ jobs:
           echo "body: $body"
           if [ -z "$code" ] || [ "$code" = "000" ]; then
             echo "::warning::no answer within the timeout — network blip or egress gap; best-effort, continuing (issue #36)"
-            exit 0
-          fi
-          if [ "$code" = "403" ]; then
+            verdict=pass
+            why="no answer within the timeout — best-effort (issue #36)"
+          elif [ "$code" = "403" ]; then
             echo "::warning::403 — this runner's egress is not in the Cloudflare allowlist; verify from an allowlisted host"
-            exit 0
-          fi
-          if [ "$code" != "200" ]; then
-            echo "::error::wrong URL or broken deployment: GET $EDGE_URL answered HTTP $code, expected 200"
-            exit 1
-          fi
-          if [ -z "$EXPECTED" ]; then
+            verdict=pass
+            why="403, runner egress not in the WAF allowlist — best-effort"
+          elif [ "$code" != "200" ]; then
+            verdict="reject:wrong URL or broken deployment: GET $EDGE_URL answered HTTP $code, expected 200"
+            why="not applicable: a rejection"
+          elif [ -z "$EXPECTED" ]; then
             echo "::warning::reachable and healthy (200) but no edge-smoke-version configured — only reachability was proven"
-            exit 0
+            verdict=pass
+            why="200, no version configured — reachability only"
+          elif ! grep -Fq -- "$EXPECTED" <<<"$body"; then
+            verdict="reject:stale or wrong version marker: expected '$EXPECTED' in the /healthz body, got '$body'"
+            why="not applicable: a rejection"
+          else
+            verdict=pass
+            why="200 with the expected marker"
           fi
-          if ! grep -Fq -- "$EXPECTED" <<<"$body"; then
-            echo "::error::stale or wrong version marker: expected '$EXPECTED' in the /healthz body, got '$body'"
-            exit 1
-          fi
-          echo "edge smoke passed: $EDGE_URL answered 200 with the expected marker"
+          case "$verdict" in
+            pass)
+              if [ "$EXPECT_FAIL" = "true" ]; then
+                echo "::error::edge-smoke-expect-fail is set but the smoke PASSED ($why) — the negative fixture proved nothing"
+                exit 1
+              fi
+              echo "edge smoke passed: $EDGE_URL — $why" ;;
+            reject:*)
+              if [ "$EXPECT_FAIL" = "true" ]; then
+                echo "::notice::expected rejection observed: ${verdict#reject:}"
+                exit 0
+              fi
+              echo "::error::${verdict#reject:}"
+              exit 1 ;;
+            *)
+              echo "::error::internal: unknown verdict '$verdict'"; exit 1 ;;
+          esac
 
   gates-postgres:
     # The postgres opt-in. GitHub Actions has no conditional `services:` (actions/runner#822),
     # so the opt-in is this twin of `gates`, skipped unless postgres is true. Keep the gate
     # steps in lockstep with `gates` above.
-    if: inputs.postgres == true
+    if: inputs.postgres == true && inputs.service-checkout
     runs-on: ${{ fromJSON(inputs.postgres-runs-on) }}
     timeout-minutes: 45
     env:
