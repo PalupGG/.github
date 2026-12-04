@@ -11,6 +11,10 @@ on:
         description: "Service name — the image is ghcr.io/palupgg/<service>"
         type: string
         required: true
+      service-checkout:
+        description: "true (default) when the caller's checkout is a service tree with Cargo.toml. false ONLY for the composition selftest in this repository: the image leg is then SKIPPED, never weakened, and the caller's own assertion job proves the skip is declared (issue #100). No service caller may pass false."
+        type: boolean
+        default: true
     secrets:
       FLEET_TOKEN:
         description: "Read-only token that can fetch PalupGG/kernel (not needed in the kernel repository itself)"
@@ -21,6 +25,7 @@ permissions:
 
 jobs:
   image:
+    if: inputs.service-checkout
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 45
     permissions:
