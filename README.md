@@ -79,9 +79,11 @@ pin. A caller behind the target is a bug, not a preference: it silently misses e
 fleet fix. The fleet block's wording of that rule is edited in `PalupGG/platform` and reaches
 every repository by sync wave (ADR-PLT-0010 #3); this section is the caller-facing half.
 
-The selftest in this repository is the one caller that does not pin: it calls the workflows
-at `@main` on purpose, composing the version that lands on `main`, where a SHA would freeze
-the proof against a past copy of itself.
+The selftest in this repository is the one caller that does not pin a SHA: it calls the same
+repository's workflows with the same-commit form (`./.github/workflows/<name>.yml`), which GitHub
+resolves to the commit of the caller. The selftest runs on every pull request against that pull
+request's own workflow files, and again on merge — so a workflow change is proven before it lands,
+and the proof never freezes against a past copy of itself (issue #73).
 
 ## The rail matrix (issue #36)
 
