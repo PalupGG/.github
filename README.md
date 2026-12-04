@@ -23,6 +23,7 @@ ADR-PLT-0025).
 | `runner/network-policy.yaml` | The pool's egress-only NetworkPolicy: ingress default-denied from outside its namespace, egress limited to DNS and public HTTPS; inert on a CNI that does not enforce NetworkPolicy. |
 | `scripts/baseline.py` | The baseline orchestrator behind `fleet-baseline` (ADR-PLT-0028): `plan` turns the desired/observed difference into one ordered list, `apply` dispatches each component's executor fail-fast, `record` writes the result back; exit 2 when a credential is missing. |
 | `scripts/baseline-test.sh` | The orchestrator's local fixture harness (ADR-PLT-0028 V6): runs the real script against real YAML records in a throwaway git repo, PASS/FAIL per case. T12–T14 take `gh` out of the loop through the stub below and pin the paths `plan`-only testing never reached: apply follows the child run it dispatched (run id + Worker version from that run's log); record on a failed apply leaves the record byte-identical; a child run concluding `failure` exits 1 and lands in `results.json` (#56). T15–T16 pin what `version_from_log` may read: the id on wrangler's marker line in each of its four shapes, never the trailing UUID that `actions/checkout`'s post-step prints as the job's last act, and `""` when no marker is present (#58). Runs in `selftest`'s `baseline-harness` job. |
+| `scripts/requirements.txt` | The baseline orchestrator's Python dependency, pinned by version and SHA-256 (#66): `plan` and `record` in `fleet-baseline.yml` install it with `--require-hashes` out of the `.tools` checkout, so a `pyyaml` release matching neither the cp312 manylinux x86_64 wheel nor the sdist fails the job instead of running. |
 | `scripts/test-stub/gh` | A test double, not a tool (#56): answers the four `gh` call shapes `baseline.py` makes — the dispatch list, the POST, one run, one log — from fixtures under `$STUB_DIR`, with no network and no token. The real child-run log shape it must mimic is pinned in issue #56. |
 | `scripts/coverage-gate.sh` | The coverage floor gate behind fleet-ci's coverage leg (#44): sums lcov `LH`/`LF` across the suite, reads the repo's root `coverage.toml` floor (`line = <percent>`), fails below it, and ratchets against the PR base's file — a lowered or withdrawn floor is exit 2 no matter the measured coverage. |
 | `scripts/coverage-test.sh` | The coverage gate's fixture harness (#44): runs the real script against synthetic lcov and `coverage.toml` fixtures, PASS/FAIL per case; green in this repository (no cargo, no network). |
@@ -247,6 +248,29 @@ private callers prove the default path in reality.
 `runs-on` is a JSON array *string*, not a bare label: a job reads it with `fromJSON()`, so a
 caller overrides a default with
 `with: { runs-on: '["self-hosted", "palupgg-build"]' }` or `'["ubuntu-latest"]'`.
+
+## Dependencies this repository runs
+
+This list stands in for a `THIRD-PARTY.md`: this repository has none, so fleet block §1 rule 7
+("every dependency enters `THIRD-PARTY.md` in the PR that adds it") is served here instead.
+
+- `pyyaml` **6.0.4**, MIT — the only Python package any workflow installs. `fleet-baseline.yml`'s
+  `plan` and `record` jobs install `scripts/requirements.txt` with `--require-hashes`, so the
+  version and the SHA-256 of the cp312 manylinux x86_64 wheel and of the sdist are pinned in that
+  file (issue #66).
+- GitHub-hosted actions, each pinned by full commit SHA (ADR-PLT-0015 #1): `actions/checkout`
+  `3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1), `actions/setup-node`
+  `49933ea5288caeca8642d1e84afbd3f7d6820020` (v4.4.0), `actions/setup-python`
+  `a26af69be951a213d495a4c3e4e4022e16d87065` (v5.6.0), `actions/download-artifact`
+  `d3f86a106a0bac45b974a628896c90dbdf5c8093` (v4.3.0), `actions/upload-artifact`
+  `ea165f8d65b6e75b540449e92b4886f43607fa02` (v4.6.2) and
+  `cf430e030ddbb5b0abf93d22962f4752f3646cd9` (v7.0.2), `Swatinem/rust-cache`
+  `d1527c8f67ef9af357290475d4af4b0fab8f12e0` (v2.9.3), `taiki-e/install-action`
+  `43dc658ea8a4fa76c68a84c0acd17c34169b6e2a` (v2.90.12) — seven actions, eight pins.
+- `wrangler` **4.162.0** and **4.163.0**, MIT OR Apache-2.0 — run as `npx --yes wrangler@<version>`:
+  4.162.0 in the three Worker ladders, 4.163.0 in `fleet-ci`'s `worker-smoke` leg.
+- `worker-build` **0.9.0**, Apache-2.0 — `cargo install worker-build --version 0.9.0 --locked` in
+  the Worker rails of `fleet-ci` and `fleet-worker-code`.
 
 ## Rules that apply to this repository
 

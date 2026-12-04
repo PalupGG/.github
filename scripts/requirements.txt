@@ -1,0 +1,8 @@
+# pyyaml — the baseline orchestrator's only third-party package (issue #66).
+# Installed by .github/workflows/fleet-baseline.yml with --require-hashes, from the pinned
+# tools_ref checkout. Both files pip may pick are hashed: the cp312 manylinux x86_64 wheel
+# (the runner: setup-python 3.12 on palupgg-build) and the sdist as the fallback. A release
+# that matches neither fails the install.
+pyyaml==6.0.4 \
+    --hash=sha256:93bfb2459195406a518e2f487a9bbf01df240175f31e06f5a252ac6734c7bbf0 \
+    --hash=sha256:e24bf71af8a432d7808fabff134d38dfe16d3cbb41f2873bb4b1e42422de0a1a
