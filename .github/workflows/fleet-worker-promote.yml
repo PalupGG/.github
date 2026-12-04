@@ -142,7 +142,9 @@ jobs:
 
       - name: Kernel git credential helper (FLEET_TOKEN, never logged)
         if: env.FLEET_TOKEN != ''
-        run: git config --global credential.helper '!f() { echo username=x-access-token; echo password="${FLEET_TOKEN}"; }; f'
+        run: |
+          # shellcheck disable=SC2016  # a string for git to expand at helper-run time, not for this shell
+          git config --global credential.helper '!f() { echo username=x-access-token; echo password="${FLEET_TOKEN}"; }; f'
 
       - name: Build static export
         run: ${{ inputs.build_command }}
@@ -249,9 +251,11 @@ jobs:
           version=$(grep -oiE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' /tmp/upload.log | head -1)
           if [ -z "$version" ]; then echo "could not read the Version ID from wrangler output"; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "| worker | version | commit | digest |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          echo "| $WORKER | $version | $GITHUB_SHA | $EXPECTED |" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "| worker | version | commit | digest |"
+            echo "|---|---|---|---|"
+            echo "| $WORKER | $version | $GITHUB_SHA | $EXPECTED |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Deploy that Version
         run: npx --yes wrangler@4.162.0 versions deploy "${{ steps.upload.outputs.version }}@100%" --name "$WORKER"
@@ -262,10 +266,12 @@ jobs:
         run: |
           set -euo pipefail
           npx --yes wrangler@4.162.0 deployments status --name "$WORKER" | tee /tmp/status.log
-          echo "### live on $ENVIRONMENT" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          tail -20 /tmp/status.log >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### live on $ENVIRONMENT"
+            echo '```'
+            tail -20 /tmp/status.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Smoke test
         if: inputs.base_url != ''
