@@ -1,0 +1,20 @@
+# Throwaway probe (issue #82): does the org pool serve THIS public repository at all?
+# A single dispatch, one job, one echo. Deleted with the branch; never merged.
+name: pool-probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: [self-hosted, palupgg-build]
+    timeout-minutes: 10
+    steps:
+      - name: Who picked this up
+        run: |
+          echo "runner: $RUNNER_NAME"
+          uname -a
+          command -v musl-gcc && musl-gcc --version | head -1
