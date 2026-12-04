@@ -532,10 +532,19 @@ def cmd_notes(args: argparse.Namespace) -> int:
         out.append("Single component, by Worker version (seconds, no rebuild):\n")
         for r in rows:
             vid = r.get("previous_version_id")
+            # The rollback command names the executor the record carries for this
+            # component (ADR-PLT-0028 §2, §4): a row that carries none cannot state
+            # a pinned rollback, so it is refused by name rather than guessed.
+            exe = r.get("executor")
+            if vid and not exe:
+                raise SystemExit(
+                    f"{r.get('name')}: results row carries no executor — "
+                    "cannot write its rollback command"
+                )
             out.append(
                 f"- `{r.get('name')}`: "
                 + (
-                    f"`gh workflow run site-release.yml -R {r.get('repo')} "
+                    f"`gh workflow run {exe} -R {r.get('repo')} "
                     f"-f mode=rollback -f environment={env} -f version_id={vid}`"
                     if vid
                     else "_no previous Worker version recorded_"
