@@ -1,13 +1,24 @@
-# Self-hosted runner pool on the owned cluster (ADR-PLT-0015 #3)
+# Self-hosted runner pools (ADR-PLT-0015 #3)
 
-Two persistent runner replicas in the `ci-runners` namespace, registered at the ORG
-level so every private repository can use them, carrying the `palupgg-ci` label.
-`runner-statefulset.yaml` is the pool (headless Service + StatefulSet, PVC-backed
-registration); `network-policy.yaml` is the egress-only NetworkPolicy applied with it.
+Two pools, both registered at the ORG level so every private repository can use them; a
+caller names a pool and gets a machine (`runs-on` is a JSON array string the workflow
+`fromJSON()`s).
+
+| label | what it is | what it may reach |
+|---|---|---|
+| `palupgg-ci` | two replicas in the `ci-runners` namespace (`runner-statefulset.yaml`: headless Service + StatefulSet, PVC-backed registration), no Docker on the pod | `network-policy.yaml`: ingress denied from outside the namespace; egress DNS to the cluster nameservers (UDP/TCP 53) and public TCP 443 only, with every private, link-local and CGNAT range excepted |
+| `palupgg-build` | one Linux x64 host outside the cluster, carrying Docker + Compose (the Postgres twin's `services:`) and the musl toolchain; the default `runs-on` of every gate input since 2026-11-22 | `runner/palupgg-build/`: public HTTPS (TCP 443) and DNS to the host's configured resolver, with the same exclusions; `egress.nftables` there is the required rule in draft, the founder's applied form replaces it |
+
+Neither pool serves THIS repository: `.github` is the org's only public repository and the
+runner group is `allows_public_repositories: false` (ADR-PLT-0015 #3; issue #49), so a job
+on either label here queues for 24h and is cancelled. Every workflow that triggers in this
+repository pins hosted `ubuntu-latest`, and `runner-probe.yml` is a `workflow_call` that a
+PRIVATE repository runs on the pool.
+
 Cluster applies are founder actions: no kubeconfig exists on agent hosts, and a
 registration token is founder-only to mint (fleet rule 10) — it expires in 1 hour.
 
-## Founder apply runbook (two commands on a darkcloud host)
+## Founder apply runbook — `palupgg-ci` (two commands on a darkcloud host)
 
 Sequence matters (ADR-PLT-0015): the pool exists and the label is proven BEFORE any
 caller flips `runs-on` — flipping first queues every fleet PR on a label with no
@@ -16,7 +27,7 @@ there yet, `kubectl create namespace ci-runners` once.
 
 1. Mint a registration token (1-hour TTL — mint it right before applying). GitHub UI:
    org Settings → Actions → Runners → New self-hosted runner (the token is in the
-   dialog), or the agent mints it on request:
+   dialog), or the same mint from the founder's own shell:
 
        gh api --method POST orgs/PalupGG/actions/runners/registration-token --jq .token
 
@@ -44,21 +55,28 @@ there yet, `kubectl create namespace ci-runners` once.
 
 ## How it stays alive
 
-- The runner registers into its PVC (`/data`). Pod restarts reuse the registration;
-  the one-hour token expiry only matters at first registration.
-- Scale with `kubectl -n ci-runners scale statefulset/actions-runner --replicas=N` —
-  every replica registers as its own runner.
+- The cluster runner registers into its PVC (`/data`). Pod restarts reuse the
+  registration; the one-hour token expiry only matters at first registration. The
+  `palupgg-build` host keeps its registration on disk the same way, once and for all.
+- Scale the cluster pool with
+  `kubectl -n ci-runners scale statefulset/actions-runner --replicas=N` — every replica
+  registers as its own runner.
 - The runner auto-updates itself; the image tag tracks the runner version — bump it
   deliberately.
 
 ## Security rules (why these files are shaped this way)
 
-- **Private repositories only.** Never allow these runners for public repos or fork
-  PRs (`use_public_self_hosted_runner` must stay off) — a fork PR must never land on
-  this pool.
-- Runs in `ci-runners` with `automountServiceAccountToken: false` and no host docker
-  socket; CI jobs are rustup + cargo + sh. Image builds go through the separate
-  `packages: write` job, not on this pool's host.
+- **Private repositories only.** Never allow either pool for public repos or fork
+  PRs (`use_public_self_hosted_runner` must stay off) — a fork PR must never land on a
+  pool that runs `cargo test` with `FLEET_TOKEN` in the environment. The runner group's
+  repository access is scoped to the private repositories (org Settings → Actions →
+  Runner groups), so the rule is configuration rather than an accident (issue #69).
+- **The cluster pod runs restricted:** `automountServiceAccountToken: false`,
+  `runAsNonRoot` as uid/gid 1001 with `fsGroup`, and on the container
+  `allowPrivilegeEscalation: false`, `capabilities: { drop: ["ALL"] }` and
+  `seccompProfile: RuntimeDefault`. No host docker socket; CI jobs are rustup + cargo +
+  sh. Image builds go through the separate `packages: write` job — a different host for
+  `palupgg-ci`, the musl toolchain on `palupgg-build` itself.
 - The `FLEET_TOKEN` reaches jobs as a repository secret over the Actions channel;
   nothing is baked into the manifest. The registration token lives only in the
   founder-created `runner-reg` secret.
@@ -67,7 +85,11 @@ there yet, `kubectl create namespace ci-runners` once.
   (port 53, cluster nameservers) and public HTTPS (443) only, with every private,
   link-local and CGNAT range excepted: GitHub endpoints and GHCR are reachable, and so
   are the crates index and the rust toolchain CDN the gates fetch, while the runner can
-  never reach cluster services, node-local metadata or private networks.
-- One limitation for the flip wave: GitHub job `services:` (the Postgres opt-in in
-  `fleet-ci.yml` / `fleet-e2e.yml`) require Docker on the runner host; this pool has
-  no docker socket, so DB-backed suites stay on `ubuntu-latest` until that is decided.
+  never reach cluster services, node-local metadata or private networks. The same rule is
+  required of `palupgg-build` (`runner/palupgg-build/`), and `runner-probe.yml` proves
+  both by negative probe — a reachable port fails the job.
+- **Job `services:`** (the Postgres opt-in in `fleet-ci.yml` / `fleet-e2e.yml`) need
+  Docker on the runner host: the `palupgg-ci` pods have no docker socket, so DB-backed
+  suites run on `palupgg-build` (or on `ubuntu-latest` when a caller overrides `runs-on`).
+  The `palupgg-build` host's Docker story — rootless daemon or `dind` sidecar, never the
+  host socket — is recorded in `runner/palupgg-build/README.md`.

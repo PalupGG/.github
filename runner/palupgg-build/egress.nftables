@@ -1,0 +1,52 @@
+#!/usr/sbin/nft -f
+# Required egress rule for the palupgg-build host (issue #69, ADR-PLT-0015 #3).
+#
+# DRAFT, not applied. The host's firewall is the founder's (fleet rule 10 — no agent
+# touches the host): they apply the equivalent in the host's own tooling and replace this
+# file with the applied form. Syntax check: `nft -c -f runner/palupgg-build/egress.nftables`.
+# To replace an existing table first: `nft delete table inet runner-egress`.
+#
+# Shape, the same as runner/network-policy.yaml gives the cluster pods: the host's own
+# processes may reach public HTTPS and the configured resolver, and nothing else - every
+# private, link-local and CGNAT range is refused by name. This is the chain that matters,
+# because a pull request's `cargo test` runs its dependencies' build scripts and
+# proc-macros on this host with FLEET_TOKEN in the environment.
+#
+# Loopback stays open on purpose: the Postgres twin's `services:` is published on
+# 127.0.0.1 and the job connects to it (fleet-ci.yml's gates-postgres).
+#
+# Not covered here, and the open half of #69: a `services:` container reaches out through
+# the docker bridge, which is forwarded rather than output, so this chain never sees it.
+# Give the job's compose network `internal: true`, or add a forward chain with the host's
+# bridge interface names - a founder-supplied detail (runner/palupgg-build/README.md).
+table inet runner-egress
+delete table inet runner-egress
+table inet runner-egress {
+	set private_v4 {
+		type ipv4_addr
+		flags interval
+		elements = {
+			10.0.0.0/8,
+			100.64.0.0/10,
+			127.0.0.0/8,
+			169.254.0.0/16,
+			172.16.0.0/12,
+			192.168.0.0/16,
+		}
+	}
+	set resolver_v4 {
+		type ipv4_addr
+		flags interval
+		elements = { 203.0.113.53 } # FOUNDER-SUPPLIED: the host's configured resolver (TEST-NET-3 placeholder)
+	}
+	chain output {
+		type filter hook output priority filter; policy drop;
+		oifname "lo" accept
+		ct state established,related accept
+		ip daddr @private_v4 drop
+		ip6 daddr { fc00::/7, fe80::/10, ::1 } drop
+		ip daddr @resolver_v4 udp dport 53 accept
+		ip daddr @resolver_v4 tcp dport 53 accept
+		tcp dport 443 accept
+	}
+}

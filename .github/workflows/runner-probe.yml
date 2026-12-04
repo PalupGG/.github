@@ -1,0 +1,123 @@
+# Negative egress probes for the self-hosted pools (issue #69, ADR-PLT-0015 #3).
+#
+# Called from a PRIVATE repository, never scheduled here: `.github` is the org's only
+# public repository and the runner group is `allows_public_repositories: false`, so a job
+# on a pool label here queues for 24h and is cancelled (#49; ADR-PLT-0015 #3 keeps the
+# pools private-only). A private caller runs it on the pool it names:
+#
+#   jobs:
+#     runner-probe:
+#       uses: PalupGG/.github/.github/workflows/runner-probe.yml@<full-sha>
+#       with: { private-target: <host[:port]> }
+#
+# Every assertion points the other way from a smoke test: a *reachable* port FAILS the
+# job, because the pool's contract is "public HTTPS and DNS only, no private network".
+# One positive probe (GitHub over 443) keeps the negatives from passing vacuously on a
+# host that has no network at all.
+name: runner-probe
+
+on:
+  workflow_call:
+    inputs:
+      private-target:
+        description: 'host or host:port (default port 443) inside a private range this pool must NOT reach — founder-named, passed as an input, never committed (rule 8)'
+        required: true
+        type: string
+      runs-on:
+        description: 'JSON array of runner labels for the probe job'
+        required: false
+        type: string
+        default: '["self-hosted", "palupgg-build"]'
+
+permissions:
+  contents: read
+
+jobs:
+  egress:
+    name: egress
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    env:
+      PRIVATE_TARGET: ${{ inputs.private-target }}
+    steps:
+      - name: Probe — a reachable public DNS/HTTP port or private target fails the job
+        run: |
+          set -euo pipefail
+          # The probe is inline so a caller needs no checkout and no cross-repository
+          # credential: a reusable workflow's own files are not in the workspace.
+          python3 - <<'PY'
+          import os
+          import socket
+          import sys
+
+          TIMEOUT = 5.0
+          DNS_QUERY = (
+              b"\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+              b"\x07example\x03com\x00\x00\x01\x00\x01"
+          )
+
+
+          def tcp_reachable(host, port):
+              """True when a TCP connect completes — i.e. the port is NOT filtered."""
+              try:
+                  with socket.create_connection((host, port), timeout=TIMEOUT):
+                      return True
+              except OSError:
+                  return False
+
+
+          def udp53_reachable(host):
+              """True when a public resolver answers a DNS query over UDP/53."""
+              sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+              sock.settimeout(TIMEOUT)
+              try:
+                  sock.sendto(DNS_QUERY, (host, 53))
+                  sock.recv(512)
+                  return True
+              except OSError:  # timeout, refused, unreachable — all mean "filtered"
+                  return False
+              finally:
+                  sock.close()
+
+
+          failures = []
+
+
+          def assert_blocked(name, reachable):
+              print(f"{'FAIL' if reachable else 'PASS'}  {name}  "
+                    f"{'reachable — must be filtered' if reachable else 'filtered'}")
+              if reachable:
+                  failures.append(name)
+
+
+          def assert_reachable(name, reachable):
+              print(f"{'PASS' if reachable else 'FAIL'}  {name}  "
+                    f"{'reachable' if reachable else 'NOT reachable — the negatives below prove nothing on a host that cannot poll GitHub'}")
+              if not reachable:
+                  failures.append(name)
+
+
+          def split(target):
+              host, _, port = target.partition(":")
+              return host, int(port or 443)
+
+
+          # Positive control: the runner has to poll GitHub over 443. Without this, a host
+          # with no network passes every negative probe below for the wrong reason.
+          assert_reachable("control: github.com:443/tcp reachable", tcp_reachable("github.com", 443))
+          assert_blocked("public DNS 1.1.1.1:53/udp filtered", udp53_reachable("1.1.1.1"))
+          assert_blocked("public HTTP 1.1.1.1:80/tcp filtered", tcp_reachable("1.1.1.1", 80))
+
+          target = os.environ["PRIVATE_TARGET"].strip()
+          if not target:
+              print("FAIL  private target probe  no private-target input — the probe cannot pass unproven")
+              failures.append("private target probe")
+          else:
+              host, port = split(target)
+              assert_blocked(f"private target {host}:{port}/tcp filtered", tcp_reachable(host, port))
+
+          if failures:
+              print(f"\n{len(failures)} probe(s) failed the pool's egress contract: {', '.join(failures)}")
+              sys.exit(1)
+          print("\nall probes pass: the pool reaches GitHub and nothing else it was told to avoid")
+          PY
