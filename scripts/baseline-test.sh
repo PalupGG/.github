@@ -122,7 +122,8 @@ if echo "$out" | grep -q '"child_mode": "rollback"' \
   ok "T3 rollback restores by Worker version id (no artifact needed)"
 else bad "T3 rollback by version id: $out"; fi
 
-# T4 -- no version id anywhere: rollback falls back to a digest-pinned promote
+# T4 -- no version id anywhere: rollback falls back to a digest-pinned promote,
+# carrying the build run of the artifact that digest names
 cat > releases/prod.yaml <<'EOF'
 env: prod
 components:
@@ -133,11 +134,12 @@ components:
     desired: {version: 0.1.0, commit: aaa1111, digest: d222, build_run: '1'}
     observed: {version: 0.1.0, commit: aaa1111, digest: d222, status: deployed}
     previous:
-      observed: {version: 0.1.0, commit: c000, digest: d000, status: deployed}
+      observed: {version: 0.1.0, commit: c000, digest: d000, build_run: '9', status: deployed}
 EOF
 out=$(run plan --env prod --mode rollback --file releases/prod.yaml 2>&1)
-if echo "$out" | grep -q '"child_mode": "promote"' && echo "$out" | grep -q '"digest": "d000"'; then
-  ok "T4 rollback without a version id falls back to a digest-pinned promote"
+if echo "$out" | grep -q '"child_mode": "promote"' && echo "$out" | grep -q '"digest": "d000"' \
+   && echo "$out" | grep -q '"build_run": "9"'; then
+  ok "T4 rollback without a version id falls back to a digest-pinned promote, carrying build_run"
 else bad "T4 rollback fallback: $out"; fi
 
 # T5 -- a component absent from the order file is refused, not skipped
@@ -177,6 +179,15 @@ grep -q "32a8702c-aaaa-bbbb-cccc-000000000001" releases/prod.yaml \
   || bad "T6a previous not kept"
 grep -q "ffffffff-1111-2222-3333-444444444444" releases/prod.yaml \
   && ok "T6b record writes the new observed row" || bad "T6b new observed missing"
+build_run=$(uv run --quiet --with pyyaml python - <<'PY'
+import yaml
+d = yaml.safe_load(open("releases/prod.yaml", encoding="utf-8"))
+print(((d.get("components") or {}).get("web") or {}).get("observed", {}).get("build_run") or "-")
+PY
+)
+if [ "$build_run" = "2" ]; then
+  ok "T6c record carries the build run into observed (the next rollback's artifact)"
+else bad "T6c observed build_run=$build_run, want 2"; fi
 
 # T7 -- dry-run dispatches nothing and succeeds
 cat > "$WORK/plan.json" <<'EOF'
@@ -331,7 +342,7 @@ components:
       deployed_at: '2026-11-16T17:23:51Z'
       status: deployed
     previous:
-      observed: {version: 0.0.9, commit: b000, digest: d000, status: deployed}
+      observed: {version: 0.0.9, commit: b000, digest: d000, build_run: '1', status: deployed}
   chat:
     kind: worker
     repo: PalupGG/chat
@@ -345,7 +356,7 @@ components:
       deployed_at: '2026-11-16T17:23:51Z'
       status: deployed
     previous:
-      observed: {version: 0.1.4, commit: c000, digest: d400, status: deployed}
+      observed: {version: 0.1.4, commit: c000, digest: d400, build_run: '7', status: deployed}
 EOF
 run plan --env prod --mode deploy --file releases/prod.yaml --components changed \
   > "$WORK/plan-partial.json" 2>/dev/null
@@ -465,6 +476,65 @@ if [ "$rc" -eq 0 ] && grep -q '"run_id": 4242' "$WORK/apply-one.json" \
    && [ "$payload" = unchanged ]; then
   ok "T25 one fresh run is still bound; the executor payload is unchanged (ref main, five inputs)"
 else bad "T25 bound run rc=$rc payload=$payload: $out"; fi
+
+# ---- rollback plan (issue #61): the component selection scopes the target check,
+# ---- and a digest fallback without a build run is refused instead of dispatched
+# ---- with an empty source_run_id.
+
+# T26 -- rollback of one component by name while a sibling has no `previous`
+# at all (a fresh environment: one deploy so far) is a plan for that one row
+printf 'order: [web, chat]\n' > releases/baseline-order.yaml
+cat > "$WORK/prod-sibling.yaml" <<'EOF'
+env: prod
+components:
+  web:
+    kind: worker
+    repo: PalupGG/web
+    executor: site-release.yml
+    desired: {version: 1.1.0, commit: aaaaaaa, digest: d222, build_run: '4242'}
+    observed: {version: 1.1.0, commit: aaaaaaa, digest: d222, status: deployed}
+    previous:
+      observed: {version: 1.0.0, commit: '0000000', digest: d111, build_run: '1111', status: deployed}
+  chat:
+    kind: worker
+    repo: PalupGG/chat
+    executor: site-release.yml
+    desired: {version: 1.1.0, commit: bbbbbbb, digest: e222, build_run: '4343'}
+    observed: {version: 1.1.0, commit: bbbbbbb, digest: e222, status: deployed}
+EOF
+out=$(run plan --env prod --mode rollback --file "$WORK/prod-sibling.yaml" --components web 2>&1); rc=$?
+rows=$(echo "$out" | uv run --quiet python -c 'import json,sys; d=json.load(sys.stdin); print(",".join(c["name"] for c in d["components"]))' 2>/dev/null)
+if [ "$rc" -eq 0 ] && [ "$rows" = "web" ]; then
+  ok "T26 rollback --components web plans web alone while chat has no previous (exit 0, one row)"
+else bad "T26 sibling without a target rc=$rc rows=$rows: $out"; fi
+
+# T27 -- a digest fallback whose target has no build_run is refused, naming the
+# digest, before any plan is emitted (so apply is never reached)
+cat > "$WORK/prod-nobuild.yaml" <<'EOF'
+env: prod
+components:
+  web:
+    kind: worker
+    repo: PalupGG/web
+    executor: site-release.yml
+    desired: {version: 1.1.0, commit: aaaaaaa, digest: d222, build_run: '4242'}
+    observed: {version: 1.1.0, commit: aaaaaaa, digest: d222, status: deployed}
+    previous:
+      observed: {version: 1.0.0, commit: '0000000', digest: d111, status: deployed}
+EOF
+out=$(run plan --env prod --mode rollback --file "$WORK/prod-nobuild.yaml" --components web 2>&1); rc=$?
+if [ "$rc" -eq 1 ] && echo "$out" | grep -q "rollback by digest needs the build run of digest d111" \
+   && ! echo "$out" | grep -q '"components"'; then
+  ok "T27 a digest fallback with no build_run is refused, naming the digest (no plan, no dispatch)"
+else bad "T27 no build_run rc=$rc: $out"; fi
+
+# T28 -- --components all still refuses a component with no target: the selection
+# widens the check, it never weakens it
+out=$(run plan --env prod --mode rollback --file "$WORK/prod-sibling.yaml" --components all 2>&1); rc=$?
+if [ "$rc" -eq 1 ] && echo "$out" | grep -q "chat: no rollback target"; then
+  ok "T28 --components all still refuses chat, which has no previous (exit 1)"
+else bad "T28 all with a missing target rc=$rc: $out"; fi
+printf 'order: [web]\n' > releases/baseline-order.yaml
 
 echo "----"; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
