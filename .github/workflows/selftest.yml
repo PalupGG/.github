@@ -28,6 +28,7 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -45,7 +46,7 @@ jobs:
     # job setup, and the vanished job silently guts the proof (every main selftest
     # run before 2026-11-17 lacked "compose-check / gates" — jobs API, check-runs
     # and UI all agreed it was never created).
-    uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
+    uses: ./.github/workflows/fleet-ci.yml
     with:
       runs-on: '["ubuntu-latest"]'
       service-checkout: ${{ github.event_name != 'pull_request' }}
@@ -84,7 +85,7 @@ jobs:
     # On a pull request the caller declares `service-checkout: false` instead and the
     # leg is skipped (issue #100); matrix-proof asserts the declared conclusion.
     # Hosted explicitly: the pool cannot serve this public repository (issue #49).
-    uses: PalupGG/.github/.github/workflows/fleet-image.yml@main
+    uses: ./.github/workflows/fleet-image.yml
     permissions:
       contents: read  # a job-level permissions block is exhaustive: grant everything the callee needs
       packages: write # reusable workflows cannot elevate: the caller must grant what the callee needs
@@ -94,7 +95,7 @@ jobs:
       service-checkout: ${{ github.event_name != 'pull_request' }}
   release-compose-check:
     if: startsWith(github.ref, 'refs/tags/v')
-    uses: PalupGG/.github/.github/workflows/fleet-release.yml@main
+    uses: ./.github/workflows/fleet-release.yml
     permissions:
       contents: write # reusable workflows cannot elevate: the caller must grant what the callee needs
     with:
@@ -105,7 +106,7 @@ jobs:
     # which is composition proven, same convention as compose-check above). Two
     # labels because the twin reads its own input: `runs-on` for `gates` (skipped
     # here anyway) and `postgres-runs-on` for `gates-postgres`.
-    uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
+    uses: ./.github/workflows/fleet-ci.yml
     with:
       runs-on: '["ubuntu-latest"]'
       postgres-runs-on: '["ubuntu-latest"]'
@@ -116,7 +117,7 @@ jobs:
     # `worker-smoke` must RUN and `gates-postgres` must be SKIPPED. `worker-smoke`
     # is environment-only, so it can go green inside this repo — it must, so it is
     # asserted green on every event.
-    uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
+    uses: ./.github/workflows/fleet-ci.yml
     with:
       runs-on: '["ubuntu-latest"]'
       worker-tests: true
@@ -126,7 +127,7 @@ jobs:
     # hostname (proto) serves the only public deployed /healthz (chat is
     # binding-only, no hostname of its own). Best-effort by contract: a 403 from
     # a runner egress the WAF does not allowlist, or a blip, warns and continues.
-    uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
+    uses: ./.github/workflows/fleet-ci.yml
     with:
       runs-on: '["ubuntu-latest"]'
       edge-smoke-url: https://proto.palup.gg/healthz
@@ -139,7 +140,7 @@ jobs:
     # outcome, asserted inside the leg: the same classification a caller fails on
     # runs, and a PASS here reds the leg instead (a check-run cannot be neutralised
     # from the caller — measured on runs 47326347242 and 47326495921).
-    uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
+    uses: ./.github/workflows/fleet-ci.yml
     with:
       runs-on: '["ubuntu-latest"]'
       edge-smoke-url: https://example.com/healthz
@@ -150,7 +151,7 @@ jobs:
     # Negative (issue #36: a stale version fails): example.com/ answers 200 with
     # an HTML body that does not contain the expected marker. Same expect-fail
     # inversion as above (issue #100).
-    uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
+    uses: ./.github/workflows/fleet-ci.yml
     with:
       runs-on: '["ubuntu-latest"]'
       edge-smoke-url: https://example.com/
@@ -160,7 +161,7 @@ jobs:
   edge-smoke-no-answer:
     # Blip tolerance: a host that cannot answer (NXDOMAIN lands on the 000 path)
     # must NOT fail the leg — timeout + continue, per the edge smoke contract.
-    uses: PalupGG/.github/.github/workflows/fleet-ci.yml@main
+    uses: ./.github/workflows/fleet-ci.yml
     with:
       runs-on: '["ubuntu-latest"]'
       edge-smoke-url: https://palupgg-selftest-no-such-host.invalid/healthz
