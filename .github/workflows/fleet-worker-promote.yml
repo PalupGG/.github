@@ -263,7 +263,9 @@ jobs:
           node-version: "22"
 
       - name: Show the deployment history being rolled back from
-        run: npx --yes wrangler@4.162.0 deployments list --name "$WORKER" | tee /tmp/history.log
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4.162.0 deployments list --name "$WORKER" | tee /tmp/history.log
 
       - name: Roll back
         run: |
@@ -271,5 +273,8 @@ jobs:
           if [ -z "$VERSION" ]; then echo "version_id is required for rollback"; exit 1; fi
           npx --yes wrangler@4.162.0 rollback "$VERSION" --name "$WORKER"
 
+      # pipefail: the read-back is the proof; a wrangler failure here fails the rollback job
       - name: Confirm
-        run: npx --yes wrangler@4.162.0 deployments status --name "$WORKER" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4.162.0 deployments status --name "$WORKER" | tee -a "$GITHUB_STEP_SUMMARY"
