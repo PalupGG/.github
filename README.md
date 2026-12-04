@@ -9,8 +9,8 @@ ADR-PLT-0025).
 
 | Path | What |
 |---|---|
-| `.github/workflows/fleet-ci.yml` | The reusable workflow: the five gates (boundary selftest, boundary gate — service or kernel role, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) on the pinned toolchain, with the `FLEET_TOKEN` kernel fetch wired through the git CLI credential helper — plus an opt-in `postgres:17-alpine` service for database-backed suites, the Worker rail (`worker-tests` + `worker-smoke`), an input-gated `edge-smoke` leg that curls a deployed `/healthz` through the WAN (with `edge-smoke-expect-fail` for the composition selftest's negative fixtures, #100), and the coverage leg: a pinned `cargo-llvm-cov` measures line coverage on every run, writes the summary line to the job summary, and enforces the floor the repo sets in its root `coverage.toml` (`scripts/coverage-gate.sh`; only-rises ratchet against the PR base — issue #44). |
-| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on hosted `ubuntu-latest` (the pool never serves this public repo — #49, fixed by #79): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), `coverage-logic` proves the coverage gate's floor + only-rises logic against synthetic fixtures (#44), `baseline-harness` runs the baseline orchestrator's fixture harness on every push to main (#56), and `matrix-proof` asserts the matrix from the run's job list, fails on any job that concluded `cancelled` (the #57 sibling-caller collision), and — statically — checks that every reusable runner default is a non-empty JSON array (the #62 vanish class) and that the coverage leg stays in both twins. |
+| `.github/workflows/fleet-ci.yml` | The reusable workflow: the five gates (boundary selftest, boundary gate — service or kernel role, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) on the pinned toolchain, with the `FLEET_TOKEN` kernel fetch wired through the git CLI credential helper — plus an opt-in `postgres:17-alpine` service for database-backed suites, the Worker rail (`worker-tests` + `worker-smoke`), an input-gated `edge-smoke` leg that curls a deployed `/healthz` through the WAN (with `edge-smoke-expect-fail` for the composition selftest's negative fixtures, #100), an input-gated licence leg (`licence: true` runs a pinned `cargo deny check` against the caller's own `deny.toml` — ADR-PLT-0006 #4, issue #80), and the coverage leg: a pinned `cargo-llvm-cov` measures line coverage on every run, writes the summary line to the job summary, and enforces the floor the repo sets in its root `coverage.toml` (`scripts/coverage-gate.sh`; only-rises ratchet against the PR base — issue #44). |
+| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on hosted `ubuntu-latest` (the pool never serves this public repo — #49, fixed by #79): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), `coverage-logic` proves the coverage gate's floor + only-rises logic against synthetic fixtures (#44), `baseline-harness` runs the baseline orchestrator's fixture harness on every push to main (#56), and `matrix-proof` asserts the matrix from the run's job list, fails on any job that concluded `cancelled` (the #57 sibling-caller collision), and — statically — checks that every reusable runner default is a non-empty JSON array (the #62 vanish class), that the coverage leg stays in both twins, and that the licence leg is present and version-pinned in both twins (#80). |
 | `.github/workflows/fleet-e2e.yml` | The application-level e2e workflow: builds the calling repo's crate, boots the real server (`cargo run`, background), waits for the health path, runs the repo's e2e suite against the live process — with the same `FLEET_TOKEN` wiring and `postgres:17-alpine` opt-in as fleet-ci. |
 | `.github/workflows/fleet-worker.yml` | The assets-Worker **build-and-validate** workflow: builds the caller's static assets (`build_command`), validates the bundle with `wrangler deploy --dry-run`, and uploads the export as the `<service>-dist` artifact. It deploys nothing — the `deploy` job went with #70 (skipped on every caller's `pull_request` event, and its smoke keyed on a `*.workers.dev` URL a compliant Worker never prints); deploying is `fleet-worker-promote.yml` (ADR-PLT-0028 §2). Wrangler owns the script, assets, and version; DNS, the tunnel, WAF, and the custom domain stay in Terraform Cloud (gitops/edge). |
 | `.github/workflows/fleet-worker-promote.yml` | Build once, promote the artifact (ADR-PLT-0025): three modes on one ladder — `build` (deterministic tar, sha256 digest, `versions upload` + `versions deploy <id>@100%`, 90-day artifact retention), `promote` (re-downloads the artifact from the source run and refuses on digest mismatch — same bytes, a different `worker_name`, never a rebuild), `rollback` (`wrangler rollback <version_id>`) — and outputs the deployed `version_id`. Worker Versions are scoped to one script, so the artifact digest is the identity that travels. Runs three of ADR-PLT-0028 §2's four modes — `reconcile` (version-id, same environment) exists on `fleet-worker-code.yml` only today — and a `validate` job first refuses an unknown mode or a mode missing its inputs, so a typo'd dispatch is red instead of a green no-op. |
@@ -183,6 +183,30 @@ Until a repository lands its floor, the floor half of `platform/docs/testing.md`
 paragraph is ahead of the code for that repository: one `coverage.toml` PR per repository,
 with the floor set just below its measured baseline (the job summary measures it first).
 
+### Licence gate — `licence` (issue #80)
+
+`fleet-ci` runs `cargo deny check` as a sixth gate, in both twins, when the caller passes
+`licence: true`. The allowlist is the **calling repository's** root `deny.toml` (ADR-PLT-0006
+#4): each repository keeps its own, with the AGPL family denied (DEC-0006) — kernel's eight
+permissive licences are the reference copy. `cargo-deny` is installed by `taiki-e/install-action`
+(the pin above), version **0.22.2**, the same version kernel#36 pinned.
+
+Two rules belong to the caller:
+
+- **`[licenses.private] ignore = true`** in its `deny.toml`. Every fleet crate is
+  `publish = false`; without that table cargo-deny reports the workspace member itself as
+  `unlicensed`, and the only way to silence it is a `license = "…"` line in `Cargo.toml` — a
+  grant of rights on first-party code, which is a `headquarters` DEC, not a CI setting.
+- **The file has to exist.** The step fails closed when it does not: cargo-deny 0.22.2 only
+  warns `unable to find a config path, falling back to default config` and then judges every
+  crate against an **empty** allowlist, so a missing `deny.toml` reads as a wall of licence
+  errors instead of the one fact that matters (measured, issue #80). The guard names the missing
+  file and exits 1.
+
+Off by default: a caller that passes nothing keeps the five gates unchanged. The leg is pinned
+statically by `matrix-proof` — present and version-pinned in both twins, `licence` defaulting
+to `false`.
+
 ## Application-level e2e — `fleet-e2e.yml`
 
 `fleet-ci.yml` gates the code; `fleet-e2e.yml` proves the **built application**: build the
@@ -290,6 +314,9 @@ This list stands in for a `THIRD-PARTY.md`: this repository has none, so fleet b
   4.162.0 in the three Worker ladders, 4.163.0 in `fleet-ci`'s `worker-smoke` leg.
 - `worker-build` **0.9.0**, Apache-2.0 — `cargo install worker-build --version 0.9.0 --locked` in
   the Worker rails of `fleet-ci` and `fleet-worker-code`.
+- `cargo-deny` **0.22.2**, MIT OR Apache-2.0 — installed by `taiki-e/install-action` (the pin
+  above) for the opt-in licence leg (`licence: true`), never run by a caller that leaves it off
+  (issue #80).
 
 ## Rules that apply to this repository
 

@@ -47,6 +47,10 @@ on:
         description: "true (default) when the caller's checkout is a service tree with Cargo.toml and scripts/. false ONLY for the composition selftest in this repository, which has no service checkout: the legs that need one are then SKIPPED, never weakened, and the caller's own assertion job proves the skip is declared, not a vanished job (issue #100). No service caller may pass false."
         type: boolean
         default: true
+      licence:
+        description: "Run `cargo deny check` against THIS repository's own deny.toml (ADR-PLT-0006 #4; kernel #24 decision 4). Off (false) by default, so an existing caller is unchanged. The caller supplies deny.toml and sets [licenses.private] ignore = true, which skips its own unpublished crates: a licence on first-party code is a company DEC, not a CI setting. A missing deny.toml fails the step (issue #80)."
+        type: boolean
+        default: false
     secrets:
       FLEET_TOKEN:
         description: "Read-only token that can fetch PalupGG/kernel (not needed in the kernel repository itself)"
@@ -110,6 +114,26 @@ jobs:
 
       - name: Gate — tests
         run: cargo test
+
+      # Issue #80: the licence gate, opt-in (kernel #24 decision 4; ADR-PLT-0006
+      # #4). The allowlist is the CALLING repository's deny.toml — kernel's eight
+      # permissive licences, AGPL-family denied per DEC-0006 — and the step fails
+      # closed: without a deny.toml cargo-deny 0.22.2 only warns "unable to find a
+      # config path, falling back to default config" and then judges every crate
+      # against an empty allowlist, so the guard turns a wall of licence errors
+      # into the one fact the caller needs — no deny.toml here (measured, issue
+      # #80). Keep this leg in lockstep between the twins below.
+      - name: Install cargo-deny (pinned)
+        if: inputs.licence
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-deny@0.22.2
+
+      - name: Gate — licence (cargo deny check)
+        if: inputs.licence
+        run: |
+          test -f deny.toml || { echo "::error::licence is true but this repository has no deny.toml — the allowlist is the caller's (issue #80)"; exit 1; }
+          cargo deny check
 
       # Coverage (issue #44; platform/docs/testing.md records the ratchet, this
       # workflow makes it run): measure line coverage on every run, write the
@@ -349,6 +373,19 @@ jobs:
 
       - name: Gate — tests
         run: cargo test
+
+      # Issue #80: the licence leg — same step as `gates` above, in lockstep.
+      - name: Install cargo-deny (pinned)
+        if: inputs.licence
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-deny@0.22.2
+
+      - name: Gate — licence (cargo deny check)
+        if: inputs.licence
+        run: |
+          test -f deny.toml || { echo "::error::licence is true but this repository has no deny.toml — the allowlist is the caller's (issue #80)"; exit 1; }
+          cargo deny check
 
       - name: Install cargo-llvm-cov (pinned)
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
