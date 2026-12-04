@@ -258,6 +258,22 @@ jobs:
           fi
           echo "ok: the coverage gate script is wired in both twins"
 
+          # Issue #80: the licence leg, opt-in, must exist in BOTH twins too —
+          # a leg in only one would leave the other rail's dependency graph
+          # unchecked while the caller believes it opted in. Same lockstep rule.
+          n=$(grep -c 'Gate — licence (cargo deny check)' .github/workflows/fleet-ci.yml || true)
+          if [ "$n" -ne 2 ]; then
+            echo "::error::fleet-ci.yml: the licence gate step appears $n times, expected 2 (one per twin: gates and gates-postgres)"
+            exit 1
+          fi
+          echo "ok: the licence gate step is present in both twins"
+          n=$(grep -c 'cargo-deny@0.22.2' .github/workflows/fleet-ci.yml || true)
+          if [ "$n" -ne 2 ]; then
+            echo "::error::fleet-ci.yml: cargo-deny is pinned $n times, expected 2 (an unpinned toolchain makes a green unreproducible)"
+            exit 1
+          fi
+          echo "ok: cargo-deny is version-pinned in both twins"
+
           # Issue #100: the two selftest-only modes must DEFAULT to the service
           # behaviour, so a caller that sets nothing keeps the full gates and a raw
           # failure — never a skip, never an inverted verdict. Only selftest.yml
@@ -277,6 +293,7 @@ jobs:
           check_bool fleet-ci.yml service-checkout true
           check_bool fleet-image.yml service-checkout true
           check_bool fleet-ci.yml edge-smoke-expect-fail false
+          check_bool fleet-ci.yml licence false
 
       - name: Assert the matrix and the edge smoke from the run's job list
         run: |
