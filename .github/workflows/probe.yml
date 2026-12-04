@@ -1,0 +1,34 @@
+# THROWAWAY PROBE (issue #100 measurement) — deleted before the real branch.
+# Question: does job-level continue-on-error on a reusable-workflow caller (and on a
+# plain job) turn the PR rollup's conclusion for that job into something the merge gate
+# tolerates (success|neutral|skipped), and does needs.<job>.result still carry 'failure'?
+name: probe
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  plain-failing:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Deliberate failure
+        run: exit 1
+  composed-failing:
+    continue-on-error: true
+    uses: ./.github/workflows/fleet-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      runs-on: '["ubuntu-latest"]'
+      service: probe
+  assert-needs:
+    needs: [plain-failing, composed-failing]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read needs results
+        run: |
+          echo "plain-failing=${{ needs.plain-failing.result }}"
+          echo "composed-failing=${{ needs.composed-failing.result }}"
