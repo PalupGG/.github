@@ -94,8 +94,37 @@ permissions:
   actions: read
 
 jobs:
+  validate:
+    # Every real job keys its `if` on inputs.mode, so a typo'd mode would skip
+    # everything and the run would still be green — the silent no-op this job
+    # turns into a loud failure (ADR-PLT-0028's whole point is fail-fast).
+    runs-on: [self-hosted, palupgg-build]
+    timeout-minutes: 5
+    steps:
+      - name: Check the mode and the inputs that mode requires
+        env:
+          MODE: ${{ inputs.mode }}
+          BUILD_COMMAND: ${{ inputs.build_command }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          EXPECTED_DIGEST: ${{ inputs.expected_digest }}
+          VERSION_ID: ${{ inputs.version_id }}
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            build)
+              [ -n "$BUILD_COMMAND" ] || { echo "::error::mode=build needs build_command"; exit 1; } ;;
+            promote)
+              { [ -n "$SOURCE_RUN_ID" ] && [ -n "$EXPECTED_DIGEST" ]; } || \
+                { echo "::error::mode=promote needs source_run_id and expected_digest"; exit 1; } ;;
+            rollback)
+              [ -n "$VERSION_ID" ] || { echo "::error::mode=rollback needs version_id"; exit 1; } ;;
+            *)
+              echo "::error::unknown mode '$MODE' — this executor runs build | promote | rollback (reconcile is on fleet-worker-code.yml)"; exit 1 ;;
+          esac
+
   build:
     if: inputs.mode == 'build'
+    needs: [validate]
     runs-on: ${{ fromJSON(inputs.build_runner) }}
     timeout-minutes: 30
     outputs:
@@ -151,8 +180,8 @@ jobs:
 
   release:
     # Runs for build (fresh artifact) and promote (artifact from another run).
-    if: ${{ !cancelled() && (inputs.mode == 'build' || inputs.mode == 'promote') }}
-    needs: [build]
+    if: ${{ !cancelled() && needs.validate.result == 'success' && (inputs.mode == 'build' || inputs.mode == 'promote') }}
+    needs: [validate, build]
     runs-on: [self-hosted, palupgg-ci]
     timeout-minutes: 20
     environment: ${{ inputs.environment }}
@@ -246,6 +275,7 @@ jobs:
 
   rollback:
     if: inputs.mode == 'rollback'
+    needs: [validate]
     runs-on: [self-hosted, palupgg-ci]
     timeout-minutes: 15
     environment: ${{ inputs.environment }}
