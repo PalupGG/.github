@@ -256,7 +256,18 @@ def epoch(iso: str) -> float:
 
 
 def wait_for_run(repo: str, executor: str, started: float, timeout: int) -> dict:
-    """Find the dispatch this process just made, then wait for its conclusion."""
+    """Find the dispatch this process just made, then wait for its conclusion.
+
+    The dispatch answers 204 with no run id, so the run is the only one of this
+    executor created since our POST, give or take one second of clock tolerance. Two
+    candidates mean the window also covers someone else's dispatch; this refuses to
+    guess rather than take the newest. Residual risk: one foreign run created inside
+    that second is still adopted — closing it needs the id the same dispatch already
+    answers with `return_run_details: true` (`workflow_run_id`), a follow-up.
+    """
+    started_iso = datetime.fromtimestamp(started, timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
     deadline = time.time() + timeout
     run_id = None
     while time.time() < deadline:
@@ -265,9 +276,14 @@ def wait_for_run(repo: str, executor: str, started: float, timeout: int) -> dict
             f"repos/{repo}/actions/workflows/{executor}/runs?event=workflow_dispatch&per_page=30",
         )
         runs = json.loads(raw).get("workflow_runs") or []
-        fresh = [r for r in runs if epoch(r.get("created_at")) >= started - 5]
+        fresh = [r for r in runs if epoch(r.get("created_at")) >= started - 1]
+        if len(fresh) > 1:
+            raise RuntimeError(
+                f"{repo}: ambiguous — {len(fresh)} dispatch runs of {executor} since "
+                f"the dispatch at {started_iso}; refusing to guess"
+            )
         if fresh:
-            run_id = max(fresh, key=lambda r: epoch(r["created_at"]))["id"]
+            run_id = fresh[0]["id"]
             break
         time.sleep(5)
     if run_id is None:

@@ -16,10 +16,27 @@ def runs_for(repo):
     return json.load(open(path)) if os.path.exists(path) else []
 
 
+def created_at(repo, r):
+    """A run's created_at is fixed when it is created: pin it on first sighting.
+
+    Recomputing it from the current clock on every poll would let a run that predates
+    our dispatch slide forward into the window — GitHub never does that, and issue #60
+    is exactly the window test that must not be fooled.
+    """
+    path = os.path.join(stub, "created-" + repo.replace("/", ".") + ".json")
+    seen = json.load(open(path)) if os.path.exists(path) else {}
+    key = str(r["id"])
+    if key not in seen:
+        seen[key] = iso(now + r["offset_s"])
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(seen, fh)
+    return seen[key]
+
+
 if args[:1] == ["api"] and len(args) == 2 and "/runs?event=workflow_dispatch" in args[1]:
     repo = args[1].split("/actions/")[0].removeprefix("repos/")
     print(json.dumps({"workflow_runs": [
-        {"id": r["id"], "created_at": iso(now + r["offset_s"]), "status": "completed",
+        {"id": r["id"], "created_at": created_at(repo, r), "status": "completed",
          "conclusion": r["conclusion"]} for r in runs_for(repo)]}))
     sys.exit(0)
 

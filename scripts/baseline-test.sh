@@ -13,7 +13,8 @@ run() { uv run --quiet --with pyyaml python "$HERE/baseline.py" "$@"; }
 # Same, with the child's `gh` replaced by scripts/test-stub/gh answering from $1
 # (issue #56): no network, and GH_TOKEN is a fixture string, never a real token.
 stub_run() {
-  STUB_DIR="$1" PATH="$HERE/test-stub:$PATH" GH_TOKEN=stub-token WAIT_SECONDS=20 \
+  STUB_DIR="$1" PATH="$HERE/test-stub:$PATH" GH_TOKEN=stub-token \
+    WAIT_SECONDS="${STUB_WAIT:-20}" \
     uv run --quiet --with pyyaml python "$HERE/baseline.py" "${@:2}"
 }
 # Assert a record's shape with the same PyYAML the script uses:
@@ -405,6 +406,65 @@ after=$(sha256sum "$WORK/frozen-partial.yaml" | cut -d' ' -f1)
 if [ "$rc" -eq 1 ] && [ "$before" = "$after" ]; then
   ok "T22 a run with no success writes nothing (byte-identical) and exits 1"
 else bad "T22 no-success record rc=$rc unchanged=$([ "$before" = "$after" ] && echo yes || echo no): $out"; fi
+
+# ---- run identity (issue #60): the dispatch answers 204 with no run id, so the run
+# ---- is found by proximity to our POST. A run that existed before the dispatch is
+# ---- someone else's: adopting it writes their run and version into the record as our
+# ---- success, and `max()` over two fresh runs picks a coin flip.
+
+# T23 -- the only listed run was created 4 s BEFORE our dispatch: no candidate, so no
+# run of ours appeared — `unknown`, exit 1, and the foreign run is not recorded
+STUB_FOREIGN="$WORK/stub-foreign"
+mkdir -p "$STUB_FOREIGN"
+printf '[{"id": 5000, "offset_s": -4, "conclusion": "success"}]\n' > "$STUB_FOREIGN/runs-PalupGG.web.json"
+printf 'release\trelease\t2026-11-16T12:40:48Z Worker Version ID: 22222222-2222-4222-8222-222222222222\n' \
+  > "$STUB_FOREIGN/log-PalupGG.web-5000.txt"
+out=$(STUB_WAIT=6 stub_run "$STUB_FOREIGN" apply --plan "$WORK/plan-real.json" --results "$WORK/apply-foreign.json" 2>&1); rc=$?
+if [ "$rc" -eq 1 ] && grep -q '"conclusion": "unknown"' "$WORK/apply-foreign.json" \
+   && grep -q 'no dispatch run appeared' "$WORK/apply-foreign.json" \
+   && ! grep -q '22222222-2222-4222-8222-222222222222' "$WORK/apply-foreign.json" \
+   && ! grep -q '"run_id"' "$WORK/apply-foreign.json"; then
+  ok "T23 a run created before the dispatch is never adopted: unknown, exit 1, no run id"
+else bad "T23 foreign run adopted rc=$rc: $out"; fi
+
+# T24 -- two fresh runs (a proto and a prod promotion of one executor, or a hand
+# dispatch): refuse to guess instead of taking max()
+STUB_RACE="$WORK/stub-race"
+mkdir -p "$STUB_RACE"
+cat > "$STUB_RACE/runs-PalupGG.web.json" <<'EOF'
+[{"id": 6000, "offset_s": 0, "conclusion": "success"},
+ {"id": 6001, "offset_s": 1, "conclusion": "success"}]
+EOF
+out=$(stub_run "$STUB_RACE" apply --plan "$WORK/plan-real.json" --results "$WORK/apply-race.json" 2>&1); rc=$?
+if [ "$rc" -eq 1 ] && grep -q '"conclusion": "unknown"' "$WORK/apply-race.json" \
+   && grep -q '2 dispatch runs of site-release.yml since the dispatch at' "$WORK/apply-race.json" \
+   && grep -q 'refusing to guess' "$WORK/apply-race.json" \
+   && ! grep -q '"run_id"' "$WORK/apply-race.json"; then
+  ok "T24 two fresh runs are ambiguous: no max(), unknown, exit 1"
+else bad "T24 ambiguous window rc=$rc: $out"; fi
+
+# T25 -- exactly one fresh run is still bound, and the dispatch payload is unchanged
+# (ref main, the five inputs the pinned executors declare)
+STUB_ONE="$WORK/stub-one"
+mkdir -p "$STUB_ONE"
+printf '[{"id": 4242, "offset_s": 0, "conclusion": "success"}]\n' > "$STUB_ONE/runs-PalupGG.web.json"
+printf 'release\trelease\t2026-11-16T12:40:48Z Worker Version ID: 32a8702c-aaaa-bbbb-cccc-000000000001\n' \
+  > "$STUB_ONE/log-PalupGG.web-4242.txt"
+out=$(stub_run "$STUB_ONE" apply --plan "$WORK/plan-real.json" --results "$WORK/apply-one.json" 2>&1); rc=$?
+payload=$(uv run --quiet python - "$STUB_ONE/posts.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+want = {"ref": "main", "inputs": {"mode": "promote", "environment": "prod",
+                                  "source_run_id": "2", "expected_digest": "d222",
+                                  "version_id": ""}}
+print("unchanged" if len(rows) == 1 and json.loads(rows[0]["stdin"]) == want
+      else f"changed {rows!r}")
+PY
+)
+if [ "$rc" -eq 0 ] && grep -q '"run_id": 4242' "$WORK/apply-one.json" \
+   && [ "$payload" = unchanged ]; then
+  ok "T25 one fresh run is still bound; the executor payload is unchanged (ref main, five inputs)"
+else bad "T25 bound run rc=$rc payload=$payload: $out"; fi
 
 echo "----"; echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
