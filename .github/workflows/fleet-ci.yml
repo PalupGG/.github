@@ -240,26 +240,32 @@ jobs:
           if [ -z "$code" ] || [ "$code" = "000" ]; then
             echo "::warning::no answer within the timeout — network blip or egress gap; best-effort, continuing (issue #36)"
             verdict=pass
+            why="no answer within the timeout — best-effort (issue #36)"
           elif [ "$code" = "403" ]; then
             echo "::warning::403 — this runner's egress is not in the Cloudflare allowlist; verify from an allowlisted host"
             verdict=pass
+            why="403, runner egress not in the WAF allowlist — best-effort"
           elif [ "$code" != "200" ]; then
             verdict="reject:wrong URL or broken deployment: GET $EDGE_URL answered HTTP $code, expected 200"
+            why="not applicable: a rejection"
           elif [ -z "$EXPECTED" ]; then
             echo "::warning::reachable and healthy (200) but no edge-smoke-version configured — only reachability was proven"
             verdict=pass
+            why="200, no version configured — reachability only"
           elif ! grep -Fq -- "$EXPECTED" <<<"$body"; then
             verdict="reject:stale or wrong version marker: expected '$EXPECTED' in the /healthz body, got '$body'"
+            why="not applicable: a rejection"
           else
             verdict=pass
+            why="200 with the expected marker"
           fi
           case "$verdict" in
             pass)
               if [ "$EXPECT_FAIL" = "true" ]; then
-                echo "::error::edge-smoke-expect-fail is set but the smoke PASSED — the negative fixture proved nothing"
+                echo "::error::edge-smoke-expect-fail is set but the smoke PASSED ($why) — the negative fixture proved nothing"
                 exit 1
               fi
-              echo "edge smoke passed: $EDGE_URL answered 200 with the expected marker" ;;
+              echo "edge smoke passed: $EDGE_URL — $why" ;;
             reject:*)
               if [ "$EXPECT_FAIL" = "true" ]; then
                 echo "::notice::expected rejection observed: ${verdict#reject:}"
