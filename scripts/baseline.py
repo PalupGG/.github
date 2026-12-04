@@ -149,6 +149,16 @@ def cmd_plan(args: argparse.Namespace) -> int:
         source = "deploy desired"
 
     plan: list[dict] = []
+    # The component selection scopes the target check: a missing target is fatal only
+    # for a component asked for by name. Under `changed` a component with no target is
+    # simply not changed (a fresh environment has no `previous` for anything).
+    selection = args.components
+    if selection == "changed":
+        named = None
+    elif selection == "all":
+        named = set(components)
+    else:
+        named = {s.strip() for s in selection.split(",") if s.strip()}
     for name in order_for(list(components)):
         comp = components[name] or {}
         observed = comp.get("observed") or {}
@@ -166,9 +176,24 @@ def cmd_plan(args: argparse.Namespace) -> int:
             child_mode = "promote"
 
         if not target.get("commit"):
+            if named is None or name not in named:
+                continue  # nobody asked for this component by name: nothing to change
             raise SystemExit(
                 f"{name}: no {args.mode} target (desired/observed empty) — "
                 "nothing to dispatch, fix the record first"
+            )
+
+        changed = not same_run(observed, target)
+        # A digest-pinned promote downloads the artifact by the build run that made
+        # the digest. Without it there is no `source_run_id` to send: refuse, never
+        # dispatch an empty one. (A `changed` selection never asked for it otherwise.)
+        if args.mode == "rollback" and child_mode == "promote" and not target.get("build_run"):
+            if not (changed if named is None else name in named):
+                continue
+            raise SystemExit(
+                f"{name}: rollback by digest needs the build run of digest "
+                f"{target.get('digest')}; the record has none — rebuild or roll back "
+                "by Worker version"
             )
 
         kind = comp.get("kind")
@@ -178,7 +203,6 @@ def cmd_plan(args: argparse.Namespace) -> int:
                 "overlay bump once ArgoCD is wired (ADR-PLT-0028 §3, plan E1)"
             )
 
-        changed = not same_run(observed, target)
         plan.append(
             {
                 "name": name,
@@ -200,7 +224,6 @@ def cmd_plan(args: argparse.Namespace) -> int:
             }
         )
 
-    selection = args.components
     if selection == "changed":
         chosen = [c for c in plan if c["changed"]]
         if not chosen:
@@ -453,6 +476,8 @@ def cmd_record(args: argparse.Namespace) -> int:
             "version": res.get("version"),
             "commit": res.get("commit"),
             "digest": res.get("digest"),
+            # the artifact's build run: what a later digest-pinned rollback dispatches
+            "build_run": res.get("build_run") or "",
             "worker_version": res.get("worker_version") or "",
             "deployed_at": results.get("finished_at") or now(),
             "status": "deployed",
