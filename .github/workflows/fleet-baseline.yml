@@ -51,10 +51,9 @@ on:
         type: string
         default: ""
       tools_ref:
-        description: "ref of PalupGG/.github to take scripts/baseline.py from (pin it like the caller pins this workflow)"
-        required: false
+        description: "ref of PalupGG/.github to take scripts/baseline.py from — pin it to the same commit as this workflow"
+        required: true
         type: string
-        default: "main"
     secrets:
       BASELINE_TOKEN:
         description: "actions:write on component repos + contents:write on gitops; never a developer token"

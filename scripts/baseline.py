@@ -34,16 +34,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
-try:
-    import yaml
-except ModuleNotFoundError:  # `apply` needs JSON only; plan/record need PyYAML
-    yaml = None
-
-
-def need_yaml():
-    if yaml is None:
-        raise SystemExit("PyYAML required for this subcommand: pip install pyyaml")
-    return yaml
+import yaml
 
 ORDER_FILE = "releases/baseline-order.yaml"
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -65,9 +56,8 @@ def now() -> str:
 
 
 def load_yaml(path: str) -> dict:
-    y = need_yaml()
     with open(path, encoding="utf-8") as fh:
-        data = y.safe_load(fh)
+        data = yaml.safe_load(fh)
     if not isinstance(data, dict):
         raise SystemExit(f"{path}: expected a mapping at top level")
     return data
@@ -75,13 +65,12 @@ def load_yaml(path: str) -> dict:
 
 def load_at_ref(ref: str, path: str) -> dict:
     """Read the record as it was at a git ref (rollback targets)."""
-    need_yaml()
     out = subprocess.run(
         ["git", "show", f"{ref}:{path}"], capture_output=True, text=True, check=False
     )
     if out.returncode != 0:
         raise SystemExit(f"cannot read {path} at {ref}: {out.stderr.strip()}")
-    data = need_yaml().safe_load(out.stdout)
+    data = yaml.safe_load(out.stdout)
     if not isinstance(data, dict):
         raise SystemExit(f"{path}@{ref}: expected a mapping at top level")
     return data
@@ -348,7 +337,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
     plan = json.load(open(args.plan, encoding="utf-8"))
     components = plan.get("components") or []
     dry = plan.get("dry_run") or args.dry_run
-    token = os.environ.get("GH_TOKEN") or os.environ.get("BASELINE_TOKEN") or ""
+    token = os.environ.get("BASELINE_TOKEN", "")
 
     if not components:
         json.dump({"ok": True, "results": []}, open(args.results, "w"), indent=2)
@@ -496,7 +485,7 @@ def cmd_record(args: argparse.Namespace) -> int:
         record["rolled_back_from"] = rolled_back_from
 
     with open(args.file, "w", encoding="utf-8") as fh:
-        need_yaml().safe_dump(record, fh, sort_keys=False, default_flow_style=False, width=100)
+        yaml.safe_dump(record, fh, sort_keys=False, default_flow_style=False, width=100)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
             fh.write(f"record updated for `{record.get('env')}`\n")
