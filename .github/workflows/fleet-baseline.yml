@@ -74,11 +74,13 @@ jobs:
         # No environment protection rules on this plan (API 422), so the gate is
         # an actor allowlist — stated, not implied (ADR-PLT-0025 §13).
         if: inputs.environment == 'prod'
+        env:
+          ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
-          case "${{ github.actor }}" in
-            Pikachuz42|zymcs) echo "actor ${{ github.actor }} allowed" ;;
-            *) echo "refusing: ${{ github.actor }} is not a release owner"; exit 1 ;;
+          case "$ACTOR" in
+            Pikachuz42|zymcs) echo "actor $ACTOR allowed" ;;
+            *) echo "refusing: $ACTOR is not a release owner"; exit 1 ;;
           esac
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,10 +148,11 @@ jobs:
         env:
           BASELINE_TOKEN: ${{ secrets.BASELINE_TOKEN }}
           WAIT_SECONDS: "1800"
+          DRY: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           if [ -z "${BASELINE_TOKEN:-}" ]; then
-            if [ "${{ inputs.dry_run }}" = "true" ]; then
+            if [ "$DRY" = "true" ]; then
               echo "dry-run: no credential needed"
             else
               echo "refusing: BASELINE_TOKEN is not configured — no deploy without it"
@@ -202,6 +205,8 @@ jobs:
         env:
           RECORDED_BY: ${{ github.actor }}
           ENV: ${{ inputs.environment }}
+          MODE: ${{ inputs.mode }}
+          REASON: ${{ inputs.reason || 'baseline promotion' }}
         run: |
           set -euo pipefail
           results=artifacts/baseline-results/results.json
@@ -222,7 +227,7 @@ jobs:
           git config user.name "palupgg-bot"
           git config user.email "bot@palupgg.invalid"
           git add releases/
-          git commit -m "record($ENV): ${{ inputs.mode }} — ${{ inputs.reason || 'baseline promotion' }}"
+          git commit -m "record($ENV): $MODE — $REASON"
           git pull --rebase origin main
           git push origin HEAD:main
           exit "$rc"
@@ -231,13 +236,14 @@ jobs:
         if: github.ref_type == 'tag' && inputs.dry_run == false
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           python .tools/scripts/baseline.py notes \
             --plan artifacts/baseline-plan/plan.json \
             --results artifacts/baseline-results/results.json \
             --out notes.md
-          gh release create "${{ github.ref_name }}" \
-            --title "${{ github.ref_name }}" \
+          gh release create "$TAG" \
+            --title "$TAG" \
             --notes-file notes.md \
             --verify-tag

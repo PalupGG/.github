@@ -87,7 +87,9 @@ jobs:
         run: ${{ inputs.build_command }}
 
       - name: Validate Worker bundle (no upload)
-        run: npx --yes wrangler@4.162.0 deploy --dry-run --config ${{ inputs.config_path }}
+        env:
+          CONFIG: ${{ inputs.config_path }}
+        run: npx --yes wrangler@4.162.0 deploy --dry-run --config "$CONFIG"
 
       - name: Upload static export
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -122,9 +124,12 @@ jobs:
 
       - name: Deploy Worker
         id: deploy
+        env:
+          CONFIG: ${{ inputs.config_path }}
+          WORKER_NAME: ${{ inputs.worker_name }}
         run: |
           set -euo pipefail
-          npx --yes wrangler@4.162.0 deploy --config "${{ inputs.config_path }}" --name "${{ inputs.worker_name }}" 2>&1 | tee /tmp/deploy.log
+          npx --yes wrangler@4.162.0 deploy --config "$CONFIG" --name "$WORKER_NAME" 2>&1 | tee /tmp/deploy.log
           # First https://*.workers.dev URL the deploy printed. Empty when wrangler
           # published no workers.dev target (custom-domain-only Worker, or the
           # "No targets deployed" case) — the smoke step then skips explicitly.

@@ -257,3 +257,4 @@ caller overrides a default with
   more.
 - The FLEET_TOKEN secret never appears in a URL, a log, or this repository. A failed kernel
   fetch is an access problem to report, not to work around.
+- A `run:` script reads workflow values through `env:`; it interpolates none.
