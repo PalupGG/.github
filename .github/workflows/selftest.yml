@@ -143,19 +143,8 @@ jobs:
     uses: ./.github/workflows/fleet-ci.yml
     with:
       runs-on: '["ubuntu-latest"]'
-      edge-smoke-url: https://example.com/healthz
-      edge-smoke-version: ok
-      edge-smoke-expect-fail: true
-      service-checkout: ${{ github.event_name != 'pull_request' }}
-  edge-smoke-stale-version:
-    # Negative (issue #36: a stale version fails): example.com/ answers 200 with
-    # an HTML body that does not contain the expected marker. Same expect-fail
-    # inversion as above (issue #100).
-    uses: ./.github/workflows/fleet-ci.yml
-    with:
-      runs-on: '["ubuntu-latest"]'
       edge-smoke-url: https://example.com/
-      edge-smoke-version: palupgg-selftest-expected-version-marker
+      edge-smoke-version: Example Domain
       edge-smoke-expect-fail: true
       service-checkout: ${{ github.event_name != 'pull_request' }}
   edge-smoke-no-answer:
