@@ -170,7 +170,8 @@ components:
 EOF
 cat > "$WORK/results.json" <<'EOF'
 {"ok":true,"mode":"deploy","env":"prod","finished_at":"2026-11-16T20:00:00Z","results":[
- {"name":"web","version":"0.1.0","commit":"aaa1111","digest":"d222","build_run":"2",
+ {"name":"web","repo":"PalupGG/web","executor":"site-release.yml",
+  "version":"0.1.0","commit":"aaa1111","digest":"d222","build_run":"2",
   "previous_version_id":"ffffffff-1111-2222-3333-444444444444",
   "run_id":999,"conclusion":"success","worker_version":"ffffffff-1111-2222-3333-444444444444"}]}
 EOF
@@ -226,6 +227,44 @@ run notes --plan "$WORK/plan.json" --results "$WORK/results.json" --out "$WORK/n
 if grep -q "version_id=ffffffff-1111-2222-3333-444444444444" "$WORK/notes.md"; then
   ok "T10 release notes carry the version-id rollback command"
 else bad "T10 notes missing rollback: $(cat "$WORK/notes.md")"; fi
+
+# T11 -- each component's rollback line names its own executor, taken from the results
+# row, never a literal typed in the script (issue #74): a row whose executor is
+# chat-release.yml must not print site-release.yml.
+cat > "$WORK/plan-two.json" <<'EOF'
+{"env":"prod","mode":"deploy","source":"deploy desired","planned_at":"2026-11-26T21:00:00Z","components":[
+ {"name":"chat","repo":"PalupGG/chat","executor":"chat-release.yml"},
+ {"name":"web","repo":"PalupGG/web","executor":"site-release.yml"}]}
+EOF
+cat > "$WORK/results-two.json" <<'EOF'
+{"ok":true,"mode":"deploy","env":"prod","finished_at":"2026-11-26T22:00:00Z","results":[
+ {"name":"chat","repo":"PalupGG/chat","version":"1.0.0","commit":"aaaaaaa","digest":"d222",
+  "executor":"chat-release.yml",
+  "previous_version_id":"11111111-1111-2222-3333-444444444444",
+  "worker_version":"aaaaaaaa-1111-2222-3333-444444444444"},
+ {"name":"web","repo":"PalupGG/web","version":"1.0.0","commit":"bbbbbbb","digest":"d333",
+  "executor":"site-release.yml",
+  "previous_version_id":"22222222-1111-2222-3333-444444444444",
+  "worker_version":"bbbbbbbb-1111-2222-3333-444444444444"}]}
+EOF
+run notes --plan "$WORK/plan-two.json" --results "$WORK/results-two.json" --out "$WORK/notes-two.md" >/dev/null 2>&1
+if grep -q 'workflow run chat-release\.yml -R PalupGG/chat' "$WORK/notes-two.md"; then
+  ok "T11a the chat rollback line names chat's own executor (chat-release.yml)"
+else bad "T11a chat rollback line: $(cat "$WORK/notes-two.md")"; fi
+if grep -q 'workflow run site-release\.yml -R PalupGG/web' "$WORK/notes-two.md"; then
+  ok "T11b the web rollback line still names site-release.yml"
+else bad "T11b web rollback line: $(cat "$WORK/notes-two.md")"; fi
+# T11c -- a row that names no executor cannot yield a rollback command: refused, named
+cat > "$WORK/results-noexec.json" <<'EOF'
+{"ok":true,"mode":"deploy","env":"prod","finished_at":"2026-11-26T22:00:00Z","results":[
+ {"name":"chat","repo":"PalupGG/chat","version":"1.0.0","commit":"aaaaaaa","digest":"d222",
+  "previous_version_id":"11111111-1111-2222-3333-444444444444",
+  "worker_version":"aaaaaaaa-1111-2222-3333-444444444444"}]}
+EOF
+out=$(run notes --plan "$WORK/plan-two.json" --results "$WORK/results-noexec.json" --out "$WORK/notes-noexec.md" 2>&1); rc=$?
+if [ "$rc" -ne 0 ] && echo "$out" | grep -q "chat: results row carries no executor"; then
+  ok "T11c a results row with no executor is refused, naming the component (exit $rc)"
+else bad "T11c no-executor rc=$rc: $out"; fi
 
 # ---- stub `gh` cases (issue #56): apply talks to a child run, record handles a
 # ---- failed apply. Fixtures only: scripts/test-stub/gh never touches the network.
