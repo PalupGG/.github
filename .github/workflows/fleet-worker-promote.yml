@@ -154,17 +154,21 @@ jobs:
         run: ${{ inputs.build_command }}
 
       - name: Validate Worker bundle (no upload)
-        run: npx --yes wrangler@4.162.0 deploy --dry-run --config ${{ inputs.config_path }}
+        env:
+          CONFIG: ${{ inputs.config_path }}
+        run: npx --yes wrangler@4.162.0 deploy --dry-run --config "$CONFIG"
 
       - name: Pack and digest the artifact
         id: digest
+        env:
+          ASSETS_DIR: ${{ inputs.assets_dir }}
         run: |
           set -euo pipefail
           # Hash the artifact itself, not the directory: upload/download can drop files
           # (hidden files, ignore rules), and a digest over a directory then describes
           # something other than what travels.
           tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
-            -cf "$RUNNER_TEMP/${SERVICE}-dist.tar" -C "${{ inputs.assets_dir }}" .
+            -cf "$RUNNER_TEMP/${SERVICE}-dist.tar" -C "$ASSETS_DIR" .
           value=$(sha256sum "$RUNNER_TEMP/${SERVICE}-dist.tar" | cut -d' ' -f1)
           echo "value=$value" >> "$GITHUB_OUTPUT"
           echo "artifact digest: $value"
@@ -216,44 +220,55 @@ jobs:
           node-version: "22"
 
       - name: Verify the artifact and unpack it
+        env:
+          SERVICE: ${{ inputs.service }}
+          ASSETS_DIR: ${{ inputs.assets_dir }}
+          EXPECTED: ${{ inputs.expected_digest || needs.build.outputs.digest }}
         run: |
           set -euo pipefail
-          tarfile="$RUNNER_TEMP/artifact/${{ inputs.service }}-dist.tar"
+          tarfile="$RUNNER_TEMP/artifact/${SERVICE}-dist.tar"
           [ -f "$tarfile" ] || { echo "artifact tar missing at $tarfile"; exit 1; }
           actual=$(sha256sum "$tarfile" | cut -d' ' -f1)
-          expected="${{ inputs.expected_digest || needs.build.outputs.digest }}"
-          echo "expected=$expected"
+          want="$EXPECTED"
+          echo "expected=$want"
           echo "actual=$actual"
-          if [ -z "$expected" ]; then echo "no expected digest (promote needs expected_digest)"; exit 1; fi
-          if [ "$actual" != "$expected" ]; then echo "digest mismatch: this artifact is not the one that was verified"; exit 1; fi
-          rm -rf "${{ inputs.assets_dir }}"
-          mkdir -p "${{ inputs.assets_dir }}"
-          tar -xf "$tarfile" -C "${{ inputs.assets_dir }}"
+          if [ -z "$want" ]; then echo "no expected digest (promote needs expected_digest)"; exit 1; fi
+          if [ "$actual" != "$want" ]; then echo "digest mismatch: this artifact is not the one that was verified"; exit 1; fi
+          [ -n "$ASSETS_DIR" ] || { echo "assets_dir is empty"; exit 1; }
+          rm -rf "$ASSETS_DIR"
+          mkdir -p "$ASSETS_DIR"
+          tar -xf "$tarfile" -C "$ASSETS_DIR"
 
       - name: Upload Worker Version
         id: upload
+        env:
+          CONFIG: ${{ inputs.config_path }}
+          MODE: ${{ inputs.mode }}
+          EXPECTED: ${{ inputs.expected_digest || needs.build.outputs.digest }}
         run: |
           set -euo pipefail
           npx --yes wrangler@4.162.0 versions upload \
-            --config "${{ inputs.config_path }}" \
+            --config "$CONFIG" \
             --name "$WORKER" \
             --tag "$GITHUB_SHA" \
-            --message "${{ inputs.mode }} $GITHUB_SHA" | tee /tmp/upload.log
+            --message "$MODE $GITHUB_SHA" | tee /tmp/upload.log
           version=$(grep -oiE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' /tmp/upload.log | head -1)
           if [ -z "$version" ]; then echo "could not read the Version ID from wrangler output"; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "| worker | version | commit | digest |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          echo "| $WORKER | $version | $GITHUB_SHA | ${{ inputs.expected_digest || needs.build.outputs.digest }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| $WORKER | $version | $GITHUB_SHA | $EXPECTED |" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Deploy that Version
         run: npx --yes wrangler@4.162.0 versions deploy "${{ steps.upload.outputs.version }}@100%" --name "$WORKER"
 
       - name: Record what is live
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
         run: |
           set -euo pipefail
           npx --yes wrangler@4.162.0 deployments status --name "$WORKER" | tee /tmp/status.log
-          echo "### live on ${{ inputs.environment }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "### live on $ENVIRONMENT" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           tail -20 /tmp/status.log >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"

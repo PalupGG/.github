@@ -264,7 +264,10 @@ jobs:
           --health-retries 5
     steps:
       - name: Point ${{ inputs.postgres-env }} at the Postgres service
-        run: echo "${{ inputs.postgres-env }}=postgres://postgres:${POSTGRES_PASSWORD}@localhost:5432/${{ inputs.postgres-database }}" >> "$GITHUB_ENV"
+        env:
+          PGENV: ${{ inputs.postgres-env }}
+          PGDB: ${{ inputs.postgres-database }}
+        run: printf '%s=%s\n' "$PGENV" "postgres://postgres:${POSTGRES_PASSWORD}@localhost:5432/$PGDB" >> "$GITHUB_ENV"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

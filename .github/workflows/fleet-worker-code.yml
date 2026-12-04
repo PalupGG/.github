@@ -198,17 +198,21 @@ jobs:
         run: ${{ inputs.build_command }}
 
       - name: Validate the bundle (no upload)
-        run: npx --yes wrangler@4.162.0 deploy --dry-run --config ${{ inputs.config_path }}
+        env:
+          CONFIG: ${{ inputs.config_path }}
+        run: npx --yes wrangler@4.162.0 deploy --dry-run --config "$CONFIG"
 
       - name: Pack and digest the artifact
         id: digest
+        env:
+          BUNDLE_DIR: ${{ inputs.bundle_dir }}
         run: |
           set -euo pipefail
           # Hash the artifact itself, not the directory (ADR-PLT-0025 §8): the artifact upload
           # drops hidden files, so a digest over bundle_dir can describe something other than
           # what travels.
           tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
-            -cf "$RUNNER_TEMP/${SERVICE}-bundle.tar" -C "${{ inputs.bundle_dir }}" .
+            -cf "$RUNNER_TEMP/${SERVICE}-bundle.tar" -C "$BUNDLE_DIR" .
           value=$(sha256sum "$RUNNER_TEMP/${SERVICE}-bundle.tar" | cut -d' ' -f1)
           echo "value=$value" >> "$GITHUB_OUTPUT"
           echo "artifact digest: $value"
@@ -264,19 +268,24 @@ jobs:
           node-version: "22"
 
       - name: Verify the artifact and unpack it
+        env:
+          SERVICE: ${{ inputs.service }}
+          BUNDLE_DIR: ${{ inputs.bundle_dir }}
+          EXPECTED: ${{ inputs.expected_digest || needs.build.outputs.digest }}
         run: |
           set -euo pipefail
-          tarfile="$RUNNER_TEMP/artifact/${{ inputs.service }}-bundle.tar"
+          tarfile="$RUNNER_TEMP/artifact/${SERVICE}-bundle.tar"
           [ -f "$tarfile" ] || { echo "artifact tar missing at $tarfile"; exit 1; }
           actual=$(sha256sum "$tarfile" | cut -d' ' -f1)
-          expected="${{ inputs.expected_digest || needs.build.outputs.digest }}"
-          echo "expected=$expected"
+          want="$EXPECTED"
+          echo "expected=$want"
           echo "actual=$actual"
-          if [ -z "$expected" ]; then echo "no expected digest (promote needs expected_digest)"; exit 1; fi
-          if [ "$actual" != "$expected" ]; then echo "digest mismatch: this artifact is not the one that was verified"; exit 1; fi
-          rm -rf "${{ inputs.bundle_dir }}"
-          mkdir -p "${{ inputs.bundle_dir }}"
-          tar -xf "$tarfile" -C "${{ inputs.bundle_dir }}"
+          if [ -z "$want" ]; then echo "no expected digest (promote needs expected_digest)"; exit 1; fi
+          if [ "$actual" != "$want" ]; then echo "digest mismatch: this artifact is not the one that was verified"; exit 1; fi
+          [ -n "$BUNDLE_DIR" ] || { echo "bundle_dir is empty"; exit 1; }
+          rm -rf "$BUNDLE_DIR"
+          mkdir -p "$BUNDLE_DIR"
+          tar -xf "$tarfile" -C "$BUNDLE_DIR"
 
       - name: Assert workers_dev and preview_urls are off (ADR-PLT-0027 §5)
         # Both domains sit on Cloudflare's own zone, outside the deny-by-default
@@ -346,19 +355,22 @@ jobs:
 
       - name: Upload Worker Version
         id: upload
+        env:
+          MODE: ${{ inputs.mode }}
+          EXPECTED: ${{ inputs.expected_digest || needs.build.outputs.digest }}
         run: |
           set -euo pipefail
           npx --yes wrangler@4.162.0 versions upload \
-            --config "${{ inputs.config_path }}" \
+            --config "$CONFIG" \
             --name "$WORKER" \
             --tag "$GITHUB_SHA" \
-            --message "${{ inputs.mode }} $GITHUB_SHA" | tee /tmp/upload.log
+            --message "$MODE $GITHUB_SHA" | tee /tmp/upload.log
           version=$(grep -oiE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' /tmp/upload.log | head -1)
           if [ -z "$version" ]; then echo "could not read the Version ID from wrangler output"; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "| worker | version | commit | digest |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          echo "| $WORKER | $version | $GITHUB_SHA | ${{ inputs.expected_digest || needs.build.outputs.digest }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| $WORKER | $version | $GITHUB_SHA | $EXPECTED |" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore the placeholder database_id (never a real id in any tree)
         # Runs after the upload because `versions upload --config` is the step that
@@ -384,10 +396,12 @@ jobs:
         run: npx --yes wrangler@4.162.0 versions deploy "${{ steps.upload.outputs.version }}@100%" --name "$WORKER"
 
       - name: Record what is live
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
         run: |
           set -euo pipefail
           npx --yes wrangler@4.162.0 deployments status --name "$WORKER" | tee /tmp/status.log
-          echo "### live on ${{ inputs.environment }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "### live on $ENVIRONMENT" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           tail -20 /tmp/status.log >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -445,10 +459,12 @@ jobs:
           npx --yes wrangler@4.162.0 versions deploy "$VERSION@100%" --name "$WORKER"
 
       - name: Confirm
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
         run: |
           set -euo pipefail
           npx --yes wrangler@4.162.0 deployments status --name "$WORKER" | tee /tmp/status.log
-          echo "### reconciled to $VERSION on ${{ inputs.environment }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "### reconciled to $VERSION on $ENVIRONMENT" >> "$GITHUB_STEP_SUMMARY"
 
   rollback:
     if: inputs.mode == 'rollback'

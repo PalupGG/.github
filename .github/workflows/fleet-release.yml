@@ -42,8 +42,10 @@ jobs:
 
       - name: Refuse to run off a tag
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          REF: ${{ github.ref }}
         run: |
-          echo "fleet-release only runs on vX.Y.Z tags (ref: ${{ github.ref }})"
+          echo "fleet-release only runs on vX.Y.Z tags (ref: $REF)"
           exit 1
 
       - name: Install the pinned toolchain (rust-toolchain.toml)
@@ -83,8 +85,9 @@ jobs:
         run: cargo build --release
 
       - name: Publish the GitHub Release for ${{ github.ref_name }}
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          TAG="${{ github.ref_name }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "release $TAG already exists; leaving it untouched"
           else

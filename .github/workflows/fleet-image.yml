@@ -57,7 +57,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
       - name: Build and push ghcr.io/palupgg/${{ inputs.service }}:main-<sha>
+        env:
+          IMAGE: ghcr.io/palupgg/${{ inputs.service }}
         run: |
           TAG="main-${GITHUB_SHA:0:7}"
-          docker build -t "ghcr.io/palupgg/${{ inputs.service }}:${TAG}" .
-          docker push "ghcr.io/palupgg/${{ inputs.service }}:${TAG}"
+          docker build -t "$IMAGE:$TAG" .
+          docker push "$IMAGE:$TAG"
