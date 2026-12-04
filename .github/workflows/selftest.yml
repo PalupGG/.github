@@ -93,6 +93,19 @@ jobs:
       runs-on: '["ubuntu-latest"]'  # JSON-array STRING input, hosted explicitly (#49)
       service: selftest
       service-checkout: ${{ github.event_name != 'pull_request' }}
+  image-musl-guard:
+    # Issue #54: the image leg's package install assumed `sudo` and died on the build
+    # pool (musl-gcc present, no passwordless sudo). The SHIPPED run: block is extracted
+    # from fleet-image.yml and executed here under a stubbed PATH, both runner shapes —
+    # a regression to an unconditional `sudo` reds this leg.
+    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The musl install step with and without musl-gcc (issue #54)
+        run: bash scripts/musl-guard-test.sh
+
   release-compose-check:
     if: startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/fleet-release.yml
@@ -187,6 +200,7 @@ jobs:
       - coverage-logic
       - baseline-harness
       - image-compose-check
+      - image-musl-guard
       - postgres-fixture
       - worker-fixture
       - edge-smoke-pass
@@ -345,6 +359,8 @@ jobs:
           expect "baseline-harness" success
           echo "== the explicit-label image compose proof (#49: hosted, no pool) =="
           expect "image-compose-check / image" "$gates_want"
+          echo "== the musl install step, both runner shapes (#54) =="
+          expect "image-musl-guard" success
           echo "== the edge smoke (#36; the two negatives invert inside the leg, #100) =="
           expect "edge-smoke-pass / edge-smoke" success
           expect "edge-smoke-wrong-url / edge-smoke" success
