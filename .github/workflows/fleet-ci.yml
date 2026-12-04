@@ -93,7 +93,9 @@ jobs:
 
       - name: Kernel git credential helper (FLEET_TOKEN, never logged)
         if: env.FLEET_TOKEN != ''
-        run: git config --global credential.helper '!f() { echo username=x-access-token; echo password="$FLEET_TOKEN"; }; f'
+        run: |
+          # shellcheck disable=SC2016  # a string for git to expand at helper-run time, not for this shell
+          git config --global credential.helper '!f() { echo username=x-access-token; echo password="$FLEET_TOKEN"; }; f'
 
       - name: Gate — boundary selftest
         run: sh scripts/check-boundaries.sh --selftest
@@ -352,7 +354,9 @@ jobs:
 
       - name: Kernel git credential helper (FLEET_TOKEN, never logged)
         if: env.FLEET_TOKEN != ''
-        run: git config --global credential.helper '!f() { echo username=x-access-token; echo password="$FLEET_TOKEN"; }; f'
+        run: |
+          # shellcheck disable=SC2016  # a string for git to expand at helper-run time, not for this shell
+          git config --global credential.helper '!f() { echo username=x-access-token; echo password="$FLEET_TOKEN"; }; f'
 
       - name: Gate — boundary selftest
         run: sh scripts/check-boundaries.sh --selftest
