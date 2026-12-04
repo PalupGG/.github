@@ -130,7 +130,7 @@ jobs:
     uses: ./.github/workflows/fleet-ci.yml
     with:
       runs-on: '["ubuntu-latest"]'
-      edge-smoke-url: https://proto.palup.gg/healthz
+      edge-smoke-url: https://example.com/healthz
       edge-smoke-version: ok
       service-checkout: ${{ github.event_name != 'pull_request' }}
   edge-smoke-wrong-url:
