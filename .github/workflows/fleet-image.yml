@@ -40,8 +40,13 @@ jobs:
 
       - name: Install the pinned toolchain + musl target
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
+          # The build pool ships musl-tools and has no sudo (issue #82), so the package
+          # install runs only when the linker is actually missing — a hosted image has
+          # no musl-gcc and does have sudo; the pool has musl-gcc and no sudo.
+          if ! command -v musl-gcc >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends musl-tools
+          fi
           rustup set profile minimal
           rustup show
           rustup target add x86_64-unknown-linux-musl

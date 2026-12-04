@@ -54,7 +54,7 @@ jobs:
           rustup show
 
       - name: Cache cargo (hosted runners)
-        if: inputs.runs-on == 'ubuntu-latest'
+        if: contains(inputs.runs-on, 'ubuntu-latest')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Kernel git credential helper (FLEET_TOKEN, never logged)
