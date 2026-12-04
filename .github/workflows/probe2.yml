@@ -16,7 +16,6 @@ jobs:
       - name: Deliberate failure
         run: exit 1
   composed-failing:
-    continue-on-error: true
     uses: ./.github/workflows/fleet-image.yml
     permissions:
       contents: read
