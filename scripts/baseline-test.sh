@@ -11,9 +11,10 @@ ok()  { echo "PASS: $1"; pass=$((pass+1)); }
 bad() { echo "FAIL: $1"; fail=$((fail+1)); }
 run() { uv run --quiet --with pyyaml python "$HERE/baseline.py" "$@"; }
 # Same, with the child's `gh` replaced by scripts/test-stub/gh answering from $1
-# (issue #56): no network, and GH_TOKEN is a fixture string, never a real token.
+# (issue #56): no network, and BASELINE_TOKEN is a fixture string, never a real token.
+# Only BASELINE_TOKEN counts (#70): an ambient GH_TOKEN is not a deploy credential.
 stub_run() {
-  STUB_DIR="$1" PATH="$HERE/test-stub:$PATH" GH_TOKEN=stub-token \
+  STUB_DIR="$1" PATH="$HERE/test-stub:$PATH" BASELINE_TOKEN=stub-token \
     WAIT_SECONDS="${STUB_WAIT:-20}" \
     uv run --quiet --with pyyaml python "$HERE/baseline.py" "${@:2}"
 }
@@ -213,6 +214,12 @@ out=$(env -u GH_TOKEN -u BASELINE_TOKEN uv run --quiet --with pyyaml python "$HE
 if [ $rc -eq 2 ] && echo "$out" | grep -q "refusing: BASELINE_TOKEN is not set"; then
   ok "T8 missing credential fails closed before any dispatch (exit 2)"
 else bad "T8 fail-closed rc=$rc: $out"; fi
+
+# T29 -- an ambient GH_TOKEN is not the deploy credential: only BASELINE_TOKEN is (#70)
+out=$(env -u BASELINE_TOKEN GH_TOKEN=ambient-token uv run --quiet --with pyyaml python "$HERE/baseline.py" apply --plan "$WORK/plan2.json" --results "$WORK/real.json" 2>&1); rc=$?
+if [ $rc -eq 2 ] && echo "$out" | grep -q "refusing: BASELINE_TOKEN is not set"; then
+  ok "T29 an ambient GH_TOKEN alone is refused (exit 2): one credential, the workflow's secret"
+else bad "T29 ambient-GH_TOKEN rc=$rc: $out"; fi
 
 # T10 -- release notes carry the version-id rollback for each component
 run notes --plan "$WORK/plan.json" --results "$WORK/results.json" --out "$WORK/notes.md" >/dev/null 2>&1
