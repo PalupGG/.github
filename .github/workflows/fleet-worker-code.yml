@@ -25,12 +25,14 @@ name: fleet-worker-code
 #
 # D1 at deploy time (chat's documented pattern, PalupGG/chat/.github/workflows/deploy.yml):
 # the config commits a PLACEHOLDER `database_id` (e.g. "chat-index-local"); this workflow
-# resolves the live id (`wrangler d1 info`, create only when absent), patches it in the
-# ephemeral checkout, applies migrations, deploys — and restores the placeholder before the
-# job ends, so no real id is left in any tree. The first deploy of a Worker that does not
-# exist yet remains a one-time hand bootstrap (`wrangler deploy`, ADR-PLT-0025 §10); from
-# then on this ladder owns the script/version and Terraform Cloud owns DNS, WAF and the
-# custom domain. Ownership is unchanged.
+# resolves the live id (`wrangler d1 info`) and patches it in the ephemeral checkout, applies
+# migrations, deploys — and restores the placeholder before the job ends, so no real id is
+# left in any tree. The database must already exist: provisioning it is the founder's step,
+# create-once with `--jurisdiction eu` (DEC-0010 rule 3 — a jurisdiction cannot be added
+# after creation), and this ladder fails closed rather than create one. The first deploy of a
+# Worker that does not exist yet remains a one-time hand bootstrap (`wrangler deploy`,
+# ADR-PLT-0025 §10); from then on this ladder owns the script/version and Terraform Cloud
+# owns DNS, WAF and the custom domain. Ownership is unchanged.
 #
 # A Worker that only reaches this ladder through a caller keeps exactly one deploy
 # definition: chat's hand-run deploy.yml becomes a thin caller of this workflow (the swap
@@ -311,19 +313,25 @@ jobs:
         run: |
           command -v jq >/dev/null 2>&1 || { echo "::error::jq is required by the D1 resolve step but was not found on this runner."; exit 1; }
 
-      - name: Resolve the D1 id (create only when absent)
+      - name: Resolve the D1 id (read-only; the founder provisions the database)
         if: inputs.d1_database != ''
         env:
           D1: ${{ inputs.d1_database }}
         run: |
           set -euo pipefail
-          # Keep the probe's stderr: an expired token or a network error must not
-          # masquerade as "database missing" (chat's documented pattern).
+          # Read-only on purpose. Provisioning a store that holds personal data is a
+          # founder step, created once with the EU jurisdiction (DEC-0010 rule 3:
+          # jurisdictions cannot be added after creation). Keep the probe's stderr and
+          # name the failure class: an expired token or a network error must not
+          # masquerade as "database missing".
           if ! DB_ID="$(npx --yes wrangler@4.162.0 d1 info "$D1" --json 2>"$RUNNER_TEMP/d1-info.err" | jq -er '.uuid')"; then
             cat "$RUNNER_TEMP/d1-info.err" >&2 || true
-            echo "No '$D1' D1 database on the account — creating it."
-            npx --yes wrangler@4.162.0 d1 create "$D1"
-            DB_ID="$(npx --yes wrangler@4.162.0 d1 info "$D1" --json | jq -er '.uuid')"
+            if grep -Eqi "not (found|exist)|does not exist|not_found|find an? d1|no d1 database" "$RUNNER_TEMP/d1-info.err"; then
+              echo "::error::no '$D1' D1 database on the account. Provisioning is a founder step, with the EU jurisdiction fixed at creation (DEC-0010 rule 3): npx wrangler@4.162.0 d1 create '$D1' --jurisdiction eu"
+            else
+              echo "::error::could not read the '$D1' D1 database — this is not a 'missing database'; the wrangler error above says why. Fail closed."
+            fi
+            exit 1
           fi
           echo "DB_ID=$DB_ID" >> "$GITHUB_ENV"
 
