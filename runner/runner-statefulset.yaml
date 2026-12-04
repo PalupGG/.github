@@ -62,6 +62,12 @@ spec:
           resources:
             requests: { cpu: "2", memory: 4Gi } # cargo builds; burstable to the limits
             limits: { cpu: "4", memory: 8Gi }
+          # The restricted profile, completed (issue #69): the pod already ran as uid 1001
+          # with no service-account token and no docker socket; these three are the rest.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
           volumeMounts:
             - { name: data, mountPath: /data }
   volumeClaimTemplates:
