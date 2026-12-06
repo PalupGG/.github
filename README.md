@@ -30,6 +30,8 @@ ADR-PLT-0025).
 | `scripts/test-stub/gh` | A test double, not a tool (#56): answers the four `gh` call shapes `baseline.py` makes — the dispatch list, the POST, one run, one log — from fixtures under `$STUB_DIR`, with no network and no token. The real child-run log shape it must mimic is pinned in issue #56. |
 | `scripts/coverage-gate.sh` | The coverage floor gate behind fleet-ci's coverage leg (#44): sums lcov `LH`/`LF` across the suite, reads the repo's root `coverage.toml` floor (`line = <percent>`), fails below it, and ratchets against the PR base's file — a lowered or withdrawn floor is exit 2 no matter the measured coverage. |
 | `scripts/coverage-test.sh` | The coverage gate's fixture harness (#44): runs the real script against synthetic lcov and `coverage.toml` fixtures, PASS/FAIL per case; green in this repository (no cargo, no network). |
+| `scripts/runner-preflight.sh` | The runner preflight (#112): one named `tool:package` list per job, `command -v` for each, and ONE `sudo -n apt-get install` for whatever is missing (the apt lists refreshed only when absent or older than 24 h), then a re-check and an `::error::` naming anything still missing; everything present exits 0 without apt or the network, printing the wall time. `--check` never installs. The same bytes run inline as the first step of `fleet-ci`'s `gates`, `fleet-image`'s `image` and `fleet-worker-code`'s `build`, each copy taking its own list from `PREFLIGHT_TOOLS`. |
+| `scripts/runner-preflight-test.sh` | The preflight's fixture harness (#112): the shipped bytes under a fake PATH alone — complete → exit 0 with apt untouched and under 2 s; one tool missing and a fake `apt-get` → installed, exit 0; sudo `-n` refused → exit 1 with the `::error::` naming the tool; `--check` → exit 1, installing nothing — then each inlined copy byte-compared with `scripts/runner-preflight.sh` and its `PREFLIGHT_TOOLS` read. Runs in `selftest`'s `preflight-logic` job. |
 | `.github/actionlint.yaml` | actionlint's config: declares the `palupgg-ci` and `palupgg-build` self-hosted labels so the lint does not flag the `runs-on` values it cannot know. |
 
 ## How a repository calls it
@@ -276,6 +278,16 @@ step (#70):
   Worker ladders since 2026-11-22. The image job needs it for musl, the Postgres twin for
   Docker. Its record — what it may reach, its Docker story for job containers, the
   founder-supplied slots still open — is `runner/palupgg-build/` (issue #69).
+
+Every job with host needs starts with `Runner preflight` (#112): the bytes of
+`scripts/runner-preflight.sh`, inlined, checking its own named `tool:package` list — `git`
+and `gh` for the `gates` job, `git`, `tar` and `musl-gcc` for the image job, `git` and `tar`
+for the Worker build. A complete runner pays one `command -v` per tool and nothing else; a
+fresh container makes one `sudo -n apt-get install` for what it lacks (`gh`, `musl-tools`)
+and re-checks. A tool that still cannot be installed fails at step one with its name, which
+is the point: the job says what it needs instead of dying three steps later. `--check` never
+installs, and the three copies are byte-compared with the source of truth by
+`scripts/runner-preflight-test.sh` in the `preflight-logic` selftest leg.
 
 The pool never serves THIS repository: it is the org's only public repo and the runner group
 is `allows_public_repositories: false` (ADR-PLT-0015 #3 keeps the pool private-only; GitHub
