@@ -109,6 +109,19 @@ jobs:
       - name: The preflight with a complete, a short and a refused PATH (issue #112)
         run: bash scripts/runner-preflight-test.sh
 
+  d1-resolve-logic:
+    # Issue #115: the D1 id resolve step, from the workflow's OWN extracted bytes, under a
+    # curl stub — run in a caller checkout whose wrangler config maps the probed name to a
+    # placeholder id, the exact shape that made the step ask the API for the placeholder and
+    # die 7404 (chat run 47661707379). Also pins the three fail-closed classes.
+    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The D1 resolve — shadowing config, missing row, API refusal, malformed answer (#115)
+        run: bash scripts/d1-resolve-test.sh
+
   release-compose-check:
     if: startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/fleet-release.yml
@@ -204,6 +217,7 @@ jobs:
       - baseline-harness
       - image-compose-check
       - preflight-logic
+      - d1-resolve-logic
       - postgres-fixture
       - worker-fixture
       - edge-smoke-pass
@@ -363,6 +377,8 @@ jobs:
           expect "image-compose-check / image" "$gates_want"
           echo "== the runner preflight, and its three inlined copies (#112) =="
           expect "preflight-logic" success
+          echo "== the D1 id resolve, from the workflow's own bytes under a curl stub (#115) =="
+          expect "d1-resolve-logic" success
           echo "== the edge smoke (#36; the two negatives invert inside the leg, #100) =="
           expect "edge-smoke-pass / edge-smoke" success
           expect "edge-smoke-wrong-url / edge-smoke" success

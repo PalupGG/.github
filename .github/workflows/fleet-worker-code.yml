@@ -26,7 +26,9 @@ name: fleet-worker-code
 #
 # D1 at deploy time (chat's documented pattern, PalupGG/chat/.github/workflows/deploy.yml):
 # the config commits a PLACEHOLDER `database_id` (e.g. "chat-index-local"); this workflow
-# resolves the live id (`wrangler d1 info`) and patches it in the ephemeral checkout, applies
+# resolves the live id BY NAME through the Cloudflare API (never through wrangler, whose name
+# resolution reads that placeholder out of the caller's config — issue #115) and patches it
+# in the ephemeral checkout, applies
 # migrations, deploys — and restores the placeholder before the job ends, so no real id is
 # left in any tree. The database must already exist: provisioning it is the founder's step,
 # create-once with `--jurisdiction eu` (DEC-0010 rule 3 — a jurisdiction cannot be added
@@ -403,18 +405,40 @@ jobs:
           set -euo pipefail
           # Read-only on purpose. Provisioning a store that holds personal data is a
           # founder step, created once with the EU jurisdiction (DEC-0010 rule 3:
-          # jurisdictions cannot be added after creation). Keep the probe's stderr and
-          # name the failure class: an expired token or a network error must not
-          # masquerade as "database missing".
-          if ! DB_ID="$(npx --yes wrangler@4.162.0 d1 info "$D1" --json 2>"$RUNNER_TEMP/d1-info.err" | jq -er '.uuid')"; then
-            cat "$RUNNER_TEMP/d1-info.err" >&2 || true
-            if grep -Eqi "not (found|exist)|does not exist|not_found|find an? d1|no d1 database" "$RUNNER_TEMP/d1-info.err"; then
-              echo "::error::no '$D1' D1 database on the account. Provisioning is a founder step, with the EU jurisdiction fixed at creation (DEC-0010 rule 3): npx wrangler@4.162.0 d1 create '$D1' --jurisdiction eu"
-            else
-              echo "::error::could not read the '$D1' D1 database — this is not a 'missing database'; the wrangler error above says why. Fail closed."
-            fi
+          # jurisdictions cannot be added after creation).
+          # BY NAME THROUGH THE API, never through wrangler: wrangler resolves a D1 name
+          # through the checkout's wrangler config, where the fleet convention is a
+          # placeholder id — the API is then asked for the PLACEHOLDER and answers 7404 while
+          # the real database exists (chat run 47661707379, issue #115). One request, one
+          # name lookup, no config involved. Every failure class is named and fails closed.
+          api="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/d1/database"
+          body="$RUNNER_TEMP/d1-api.json"
+          if ! curl -sS --get --max-time 30 --data-urlencode "name=$D1" \
+                 -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+                 -o "$body" "$api"; then
+            echo "::error::the Cloudflare API call for '$D1' did not complete (network or TLS). Fail closed."
             exit 1
           fi
+          if ! jq -e 'type == "object"' "$body" >/dev/null 2>&1; then
+            echo "::error::the Cloudflare API answered for '$D1' with a body that is not a JSON object — malformed answer. Fail closed:"
+            head -c 500 "$body" || true
+            exit 1
+          fi
+          if [ "$(jq -r '.success' "$body")" != "true" ]; then
+            echo "::error::the Cloudflare API refused the D1 lookup for '$D1' — auth or API failure, not a missing database. Fail closed:"
+            jq -r '.errors[]? | "  [\(.code)] \(.message)"' "$body" || true
+            exit 1
+          fi
+          if [ "$(jq -r --arg n "$D1" '[.result[]? | select(.name == $n)] | length' "$body")" -eq 0 ]; then
+            echo "::error::no '$D1' D1 database on the account. Provisioning is a founder step, with the EU jurisdiction fixed at creation (DEC-0010 rule 3): npx wrangler@4.162.0 d1 create '$D1' --jurisdiction eu"
+            exit 1
+          fi
+          DB_ID="$(jq -r --arg n "$D1" '[.result[]? | select(.name == $n)][0].uuid // empty' "$body")"
+          if ! printf '%s' "$DB_ID" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then
+            echo "::error::the API answered for '$D1' with an id that is not a database id: '$DB_ID' — malformed answer. Fail closed."
+            exit 1
+          fi
+          echo "resolved D1 '$D1' by name -> $DB_ID"
           echo "DB_ID=$DB_ID" >> "$GITHUB_ENV"
 
       - name: Patch database_id in the checkout from the live id
