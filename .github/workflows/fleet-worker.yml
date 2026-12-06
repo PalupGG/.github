@@ -3,7 +3,7 @@ name: fleet-worker
 # Build and validate a Cloudflare Worker from a fleet service repo: the static
 # export, a `wrangler deploy --dry-run` on the bundle, and the export as the
 # `<service>-dist` artifact. Nothing here publishes — deploying is
-# `fleet-worker-promote.yml` (ADR-PLT-0028 §2); DNS, the tunnel, WAF and the
+# `fleet-worker-code.yml` (ADR-PLT-0028 §2); DNS, the tunnel, WAF and the
 # custom domain stay in Terraform Cloud (gitops/edge).
 #
 # A service repo calls this with a build command and the Wrangler config path.

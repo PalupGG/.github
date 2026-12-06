@@ -1,10 +1,11 @@
 name: fleet-worker-code
 
-# Build once, promote the artifact — the code-Worker ladder (ADR-PLT-0025 §8–§12,
-# ADR-PLT-0028 §2).
+# Build once, promote the artifact — the Worker executor, one ladder for both bundle shapes
+# (ADR-PLT-0025 §8–§12, ADR-PLT-0028 §2 as revised by PalupGG/platform#219). The static-asset
+# ladder (fleet-worker-promote.yml) was folded into this one by #76: a static bundle is this
+# ladder with `bundle_dir` and `wasm_toolchain: false`.
 #
-# fleet-worker-promote.yml ships the static-asset ladder; this is its sibling for code Workers
-# that deploy a bundle (worker.js + *.wasm, whatever produced it — typically
+# Code Workers deploy a bundle (worker.js + *.wasm, whatever produced it — typically
 # `worker-build --release`). Four modes, per ADR-PLT-0028 §2:
 #
 #   build     — run build_command, pack bundle_dir into a deterministic tar, digest the tar,
