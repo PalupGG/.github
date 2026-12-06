@@ -40,16 +40,6 @@ jobs:
     env:
       PRIVATE_TARGET: ${{ inputs.private-target }}
     steps:
-      - name: Probe prerequisite — python3
-        run: |
-          set -euo pipefail
-          # Measured 2026-12-06: the pool's containers ship curl and no python3, so the
-          # probe step would die on "python3: not found" — a red job for the wrong reason.
-          # `sudo -n` is the runner's passwordless grant (the preflight uses the same one).
-          command -v python3 >/dev/null && { python3 --version; exit 0; }
-          sudo -n apt-get install -y --no-install-recommends python3 \
-            || { echo "::error::python3 missing on the pool and sudo -n apt-get was refused"; exit 1; }
-          command -v python3
       - name: Probe — a reachable public DNS/HTTP port or private target fails the job
         run: |
           set -euo pipefail
