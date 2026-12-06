@@ -1,0 +1,205 @@
+name: fleet-nightly-promote
+
+# Nightly test promotion (issue #43) — ADR-PLT-0028's named future trigger, "nightly
+# automation, gated on the smoke suite being green for a week", built as a decision the
+# API answers instead of a human's memory.
+#
+# One job: `scripts/nightly-promote.sh` runs three gates and dispatches at most once.
+#   1. the smoke streak — every one of the last `streak-days` days, ending today (UTC),
+#      carries a run of `smoke-workflow` and none of that day's runs concluded anything but
+#      success. A day with no run is a miss before today; today's smoke may simply not have
+#      run yet, which the summary says out loud — but a run that HAS landed today counts, so
+#      a suite that went red an hour before the promotion is never promoted over;
+#   2. no open issue carries `blocking-label` (a label that does not exist is a pass);
+#   3. the newest `build-workflow` run whose `build-job` succeeded carries an unexpired
+#      `artifact`; the sha256 of that artifact's tar is the `expected_digest` the executor
+#      verifies before deploying those same bytes.
+# Then, and only then, `executor` is dispatched with mode=promote into `environment`.
+# A gate that fails skips the night LOUDLY — one summary row per gate plus an `::notice::`
+# naming the day, the issue or the run — and dispatches nothing. The job stays green on a
+# skip, because a missing smoke day is a fact about the fleet, not a broken workflow; an
+# API or dispatch error reds it, so a skip can never hide a failure.
+#
+# WHY THE `schedule:` TRIGGER IS NOT IN THIS FILE: this repository is public and carries no
+# secrets (ADR-PLT-0015 #1), and its own token reaches only itself — it can neither read a
+# private caller's runs and issues nor dispatch a workflow there. So this workflow is the
+# CALLEE, and the schedule lives in the caller: a repository whose smoke suite, build and
+# executor are all its own (web), where the same token does all three. No new secret on
+# either side. The caller shape and the founder kill-switch are in README.md, "Nightly test
+# promotion".
+#
+# The executor is an input, never a literal: a component's executor is what the record
+# names for it (ADR-PLT-0028 §4; the literal is the bug #74 fixed).
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'JSON array string of runner labels; a bare label makes fromJSON() throw at job setup and the composed job vanishes silently (#62).'
+        required: false
+        type: string
+        default: '["self-hosted", "palupgg-build"]'
+      tools-ref:
+        description: 'Commit of PalupGG/.github to take scripts/nightly-promote.sh from — pin it to this workflow file''s own commit.'
+        required: true
+        type: string
+      smoke-workflow:
+        description: 'Workflow whose daily greenness is the streak, in the CALLER''s repository.'
+        required: false
+        type: string
+        default: smoke.yml
+      streak-days:
+        description: 'How many days before today (UTC) must be green. The issue names 7.'
+        required: false
+        type: number
+        default: 7
+      build-workflow:
+        description: 'Workflow whose successful runs are the promotion candidates.'
+        required: false
+        type: string
+        default: site.yml
+      build-job:
+        description: 'Exact job name inside that run that proves the environment — the environment is carried by the job''s own name, never typed as a literal here.'
+        required: false
+        type: string
+        default: "proto / build"
+      artifact:
+        description: 'Artifact name the build run uploads; the tar inside it is what travels.'
+        required: false
+        type: string
+        default: web-bundle
+      executor:
+        description: 'Workflow dispatched as the executor — the component''s executor as the record names it (#74).'
+        required: false
+        type: string
+        default: site-release.yml
+      environment:
+        description: 'Target environment for mode=promote.'
+        required: false
+        type: string
+        default: test
+      blocking-label:
+        description: 'Issue label that blocks a promotion night. A label that does not exist is a pass.'
+        required: false
+        type: string
+        default: release-blocker
+      dry-run:
+        description: 'Print the decision and the dispatch command, dispatch nothing — the rehearsal before the schedule is switched on.'
+        required: false
+        type: boolean
+        default: false
+
+# `actions: write` is the dispatch (`gh workflow run`); the same permission carries the
+# reads of runs, jobs and artifacts. A reusable workflow cannot elevate, so the caller must
+# grant this block itself.
+permissions:
+  contents: read
+  actions: write
+  issues: read
+
+jobs:
+  promote:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 20
+    steps:
+      - name: Runner preflight
+        env:
+          PREFLIGHT_TOOLS: "gh:gh jq:jq"
+        run: |
+          #!/bin/sh
+          # Runner preflight — one named list, per job, of the host tools that job invokes (#112).
+          #
+          # Arguments are `tool:package` pairs (a bare `tool` means the package has the same name);
+          # with no arguments the list is read from PREFLIGHT_TOOLS, which is how these exact bytes
+          # run inline as a workflow step.
+          #
+          # Everything present: exit 0 without touching apt or the network, printing the wall time.
+          # Something missing: ONE `sudo -n apt-get install` for all of it, the apt lists refreshed
+          # only when they are absent or older than 24 h, then a re-check. Still missing, or sudo
+          # refused: exit 1 with an ::error:: naming the tools, so a runner that cannot carry a job
+          # says so at step one instead of failing three steps later.
+          #
+          # `--check` never installs: for a job on a runner without sudo, and for the fixture harness.
+          set -eu
+
+          install=1
+          if [ "${1:-}" = "--check" ]; then
+            install=0
+            shift
+          fi
+          if [ $# -eq 0 ]; then
+            # shellcheck disable=SC2086  # a space-separated list in one variable, by design
+            set -- ${PREFLIGHT_TOOLS:-}
+          fi
+          if [ $# -eq 0 ]; then
+            echo "::error::preflight: no tool list (arguments, or PREFLIGHT_TOOLS)"
+            exit 2
+          fi
+
+          started=$(date +%s%N)
+          missing=""
+          packages=""
+          for pair in "$@"; do
+            tool=${pair%%:*}
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              missing="$missing $tool"
+              packages="$packages ${pair#*:}"
+            fi
+          done
+
+          if [ -n "$missing" ]; then
+            if [ "$install" -eq 0 ]; then
+              echo "::error::preflight --check: not installed:$missing"
+              exit 1
+            fi
+            # A provisioned runner must not pay an apt round trip on every job: refresh the lists
+            # only when they are absent or older than 24 h.
+            if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' -mmin -1440 2>/dev/null | head -n 1)" ]; then
+              sudo -n apt-get update -qq || { echo "::error::preflight: apt-get update failed, cannot install:$missing"; exit 1; }
+            fi
+            # shellcheck disable=SC2086  # ONE apt transaction for every missing package: splitting is the point
+            if ! sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages; then
+              echo "::error::preflight: could not install:$missing (sudo -n refused, or apt failed)"
+              exit 1
+            fi
+            for tool in $missing; do
+              if ! command -v "$tool" >/dev/null 2>&1; then
+                echo "::error::preflight: still missing after install: $tool"
+                exit 1
+              fi
+            done
+          fi
+
+          ended=$(date +%s%N)
+          echo "preflight: started=$started ended=$ended elapsed=$(( (ended - started) / 1000000 ))ms"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: PalupGG/.github
+          ref: ${{ inputs.tools-ref }}
+          path: .tools
+
+      - name: The gate, then at most one dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}  # the CALLER's token: its runs, its issues, its dispatch — no secret
+          REPO: ${{ github.repository }}
+          SMOKE_WORKFLOW: ${{ inputs.smoke-workflow }}
+          STREAK_DAYS: ${{ inputs.streak-days }}
+          BUILD_WORKFLOW: ${{ inputs.build-workflow }}
+          BUILD_JOB: ${{ inputs.build-job }}
+          ARTIFACT: ${{ inputs.artifact }}
+          EXECUTOR: ${{ inputs.executor }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          BLOCKING_LABEL: ${{ inputs.blocking-label }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$REPO"
+                --smoke-workflow "$SMOKE_WORKFLOW"
+                --streak-days "$STREAK_DAYS"
+                --build-workflow "$BUILD_WORKFLOW"
+                --build-job "$BUILD_JOB"
+                --artifact "$ARTIFACT"
+                --executor "$EXECUTOR"
+                --environment "$ENVIRONMENT"
+                --blocking-label "$BLOCKING_LABEL")
+          [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
+          bash .tools/scripts/nightly-promote.sh "${args[@]}"
