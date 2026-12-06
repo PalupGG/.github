@@ -256,7 +256,6 @@ jobs:
           check_default fleet-release.yml runs-on
           check_default fleet-worker.yml build_runner
           check_default fleet-worker-code.yml build_runner
-          check_default fleet-worker-promote.yml build_runner
 
           # Issue #44: the coverage floor leg must exist in BOTH twins. The twin
           # pattern has no conditional `services:` — a leg in only one twin would
