@@ -35,18 +35,89 @@ jobs:
       FLEET_TOKEN: ${{ secrets.FLEET_TOKEN }}
       CARGO_TERM_COLOR: always
     steps:
+      # Issue #112: one named list of the host tools this job invokes, checked — and
+      # installed in one apt transaction — before the first real step, so a fresh
+      # container repairs itself instead of failing three steps later. The bytes are
+      # byte-identical to scripts/runner-preflight.sh in this repository
+      # (scripts/runner-preflight-test.sh T5 reds on drift): this job invokes git, tar and the musl linker
+      - name: Runner preflight
+        env:
+          PREFLIGHT_TOOLS: "git:git tar:tar musl-gcc:musl-tools"
+        run: |
+          #!/bin/sh
+          # Runner preflight — one named list, per job, of the host tools that job invokes (#112).
+          #
+          # Arguments are `tool:package` pairs (a bare `tool` means the package has the same name);
+          # with no arguments the list is read from PREFLIGHT_TOOLS, which is how these exact bytes
+          # run inline as a workflow step.
+          #
+          # Everything present: exit 0 without touching apt or the network, printing the wall time.
+          # Something missing: ONE `sudo -n apt-get install` for all of it, the apt lists refreshed
+          # only when they are absent or older than 24 h, then a re-check. Still missing, or sudo
+          # refused: exit 1 with an ::error:: naming the tools, so a runner that cannot carry a job
+          # says so at step one instead of failing three steps later.
+          #
+          # `--check` never installs: for a job on a runner without sudo, and for the fixture harness.
+          set -eu
+
+          install=1
+          if [ "${1:-}" = "--check" ]; then
+            install=0
+            shift
+          fi
+          if [ $# -eq 0 ]; then
+            # shellcheck disable=SC2086  # a space-separated list in one variable, by design
+            set -- ${PREFLIGHT_TOOLS:-}
+          fi
+          if [ $# -eq 0 ]; then
+            echo "::error::preflight: no tool list (arguments, or PREFLIGHT_TOOLS)"
+            exit 2
+          fi
+
+          started=$(date +%s%N)
+          missing=""
+          packages=""
+          for pair in "$@"; do
+            tool=${pair%%:*}
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              missing="$missing $tool"
+              packages="$packages ${pair#*:}"
+            fi
+          done
+
+          if [ -n "$missing" ]; then
+            if [ "$install" -eq 0 ]; then
+              echo "::error::preflight --check: not installed:$missing"
+              exit 1
+            fi
+            # A provisioned runner must not pay an apt round trip on every job: refresh the lists
+            # only when they are absent or older than 24 h.
+            if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' -mmin -1440 2>/dev/null | head -n 1)" ]; then
+              sudo -n apt-get update -qq || { echo "::error::preflight: apt-get update failed, cannot install:$missing"; exit 1; }
+            fi
+            # shellcheck disable=SC2086  # ONE apt transaction for every missing package: splitting is the point
+            if ! sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages; then
+              echo "::error::preflight: could not install:$missing (sudo -n refused, or apt failed)"
+              exit 1
+            fi
+            for tool in $missing; do
+              if ! command -v "$tool" >/dev/null 2>&1; then
+                echo "::error::preflight: still missing after install: $tool"
+                exit 1
+              fi
+            done
+          fi
+
+          ended=$(date +%s%N)
+          echo "preflight: started=$started ended=$ended elapsed=$(( (ended - started) / 1000000 ))ms"
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install the pinned toolchain + musl target
         run: |
-          # The build pool ships musl-tools and has no sudo (issue #82), so the package
-          # install runs only when the linker is actually missing — a hosted image has
-          # no musl-gcc and does have sudo; the pool has musl-gcc and no sudo.
-          if ! command -v musl-gcc >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends musl-tools
-          fi
+          # musl-gcc itself is the preflight step's business (issue #112): it installs
+          # musl-tools when the linker is absent and calls no sudo when it is there. This
+          # step adds only the Rust-side pieces, which rustup owns and no apt package gives.
           rustup set profile minimal
           rustup show
           rustup target add x86_64-unknown-linux-musl
