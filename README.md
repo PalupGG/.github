@@ -10,7 +10,7 @@ ADR-PLT-0025).
 | Path | What |
 |---|---|
 | `.github/workflows/fleet-ci.yml` | The reusable workflow: the five gates (boundary selftest, boundary gate — service or kernel role, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) on the pinned toolchain, with the `FLEET_TOKEN` kernel fetch wired through the git CLI credential helper — plus an opt-in `postgres:17-alpine` service for database-backed suites, the Worker rail (`worker-tests` + `worker-smoke`), an input-gated `edge-smoke` leg that curls a deployed `/healthz` through the WAN (with `edge-smoke-expect-fail` for the composition selftest's negative fixtures, #100), an input-gated licence leg (`licence: true` runs a pinned `cargo deny check` against the caller's own `deny.toml` — ADR-PLT-0006 #4, issue #80), and the coverage leg: a pinned `cargo-llvm-cov` measures line coverage on every run, writes the summary line to the job summary, and enforces the floor the repo sets in its root `coverage.toml` (`scripts/coverage-gate.sh`; only-rises ratchet against the PR base — issue #44). |
-| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on hosted `ubuntu-latest` (the pool never serves this public repo — #49, fixed by #79): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), `coverage-logic` proves the coverage gate's floor + only-rises logic against synthetic fixtures (#44), `baseline-harness` runs the baseline orchestrator's fixture harness on every push to main (#56), `nightly-logic` proves the nightly test-promotion gate's streak, blocker, source-run, digest and loud-skip decisions against a stub `gh` (#43), and `matrix-proof` asserts the matrix from the run's job list, fails on any job that concluded `cancelled` (the #57 sibling-caller collision), and — statically — checks that every reusable runner default is a non-empty JSON array (the #62 vanish class), that the coverage leg stays in both twins, and that the licence leg is present and version-pinned in both twins (#80). |
+| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on hosted `ubuntu-latest` (the pool never serves this public repo — #49, fixed by #79): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), `coverage-logic` proves the coverage gate's floor + only-rises logic against synthetic fixtures (#44), `baseline-harness` runs the baseline orchestrator's fixture harness on every push to main (#56), `nightly-logic` proves the nightly test-promotion gate's streak, blocker, source-run, digest and loud-skip decisions against a stub `gh` (#43), and `matrix-proof` asserts the matrix from the run's job list, fails on any job that concluded `cancelled` (the #57 sibling-caller collision), and — statically — checks that every reusable runner default is a non-empty JSON array (the #62 vanish class), that the coverage leg stays in both twins, and that the licence leg is present and version-pinned in both twins (#80); and `proto-trigger-logic` runs the auto-proto shape checker against the tested example and eight broken fixtures (#118). |
 | `.github/workflows/fleet-e2e.yml` | The application-level e2e workflow: builds the calling repo's crate, boots the real server (`cargo run`, background), waits for the health path, runs the repo's e2e suite against the live process — with the same `FLEET_TOKEN` wiring and `postgres:17-alpine` opt-in as fleet-ci. |
 | `.github/workflows/fleet-worker.yml` | The assets-Worker **build-and-validate** workflow: builds the caller's static assets (`build_command`), validates the bundle with `wrangler deploy --dry-run`, and uploads the export as the `<service>-dist` artifact. It deploys nothing — the `deploy` job went with #70 (skipped on every caller's `pull_request` event, and its smoke keyed on a `*.workers.dev` URL a compliant Worker never prints); deploying is `fleet-worker-code.yml` (ADR-PLT-0028 §2). Wrangler owns the script, assets, and version; DNS, the tunnel, WAF, and the custom domain stay in Terraform Cloud (gitops/edge). |
 | `.github/workflows/fleet-worker-code.yml` | The Worker executor — one ladder, four modes (ADR-PLT-0028 §2): `build` (deterministic tar, sha256 digest, `versions upload` + `versions deploy <id>@100%`, 90-day artifact retention), `promote` (re-downloads the artifact from the source run and refuses on digest mismatch — same bytes, a different `worker_name`, never a rebuild), `reconcile` (version-id, same environment) and `rollback` (`wrangler rollback <version_id>`), and outputs the deployed `version_id`; Worker Versions are scoped to one script, so the artifact digest is the identity that travels. A `validate` job first refuses an unknown mode or a mode missing its inputs, so a typo'd dispatch is red instead of a green no-op. A static-assets bundle rides the same executor with `bundle_dir` and `wasm_toolchain: false`: the assets ladder `fleet-worker-promote.yml` was folded into it by #76, whose one-line ADR revision is `PalupGG/platform#219`. Resolves and patches the D1 `database_id` at deploy time (the committed placeholder never becomes a real id in any tree; the database is provisioned once by the founder with `--jurisdiction eu` — DEC-0010 rule 3 — and this workflow reads its id and never creates one), applies D1 migrations before the deploy, asserts `workers_dev`/`preview_urls` are explicitly false in the config before anything publishes (ADR-PLT-0027 §5), and smokes `base_url`'s `/healthz` for HTTP 200 **and** body `ok`. Chat's hand-run `deploy.yml` is a thin caller of this workflow now: `chat` `.github/workflows/deploy.yml` calls it. |
@@ -24,6 +24,7 @@ ADR-PLT-0025).
 | `runner/palupgg-build/README.md` | The `palupgg-build` host's record (#69): what the pool the gates run on may reach, the Docker story for job containers (rootless daemon or `dind` sidecar, never the host socket), and the founder-supplied slots still open — the provisioning pointer, the private-range probe target, the resolver. |
 | `runner/palupgg-build/egress.nftables` | The required egress rule for that host in draft (#69): public HTTPS plus the configured resolver, every private, link-local and CGNAT range refused; the founder applies the equivalent in the host's own tooling and replaces the file with the applied form. |
 | `.github/workflows/runner-probe.yml` | The pools' negative egress probes (#69), a `workflow_call` a private repository runs on the pool: it FAILS when a public UDP/53 query, a public TCP/80 request or the founder's private-range target answers, and its one positive control fails when GitHub itself is unreachable so the negatives cannot pass vacuously. |
+| `.github/examples/proto-deploy.yml` | The auto-proto deploy caller — the shape a Worker service's `deploy.yml` carries so a merge to `main` reaches proto without a dispatch (ADR-PLT-0025 rev 2 §9; #118). It is the example `scripts/proto-trigger-test.sh` asserts; the "Auto-proto on merge" section below is the rule in prose. |
 | `scripts/baseline.py` | The baseline orchestrator behind `fleet-baseline` (ADR-PLT-0028): `plan` turns the desired/observed difference into one ordered list, `apply` dispatches each component's executor fail-fast, `record` writes the result back; exit 2 when a credential is missing. |
 | `scripts/baseline-test.sh` | The orchestrator's local fixture harness (ADR-PLT-0028 V6): runs the real script against real YAML records in a throwaway git repo, PASS/FAIL per case. T12–T14 take `gh` out of the loop through the stub below and pin the paths `plan`-only testing never reached: apply follows the child run it dispatched (run id + Worker version from that run's log); record on a failed apply leaves the record byte-identical; a child run concluding `failure` exits 1 and lands in `results.json` (#56). T15–T16 pin what `version_from_log` may read: the id on wrangler's marker line in each of its four shapes, never the trailing UUID that `actions/checkout`'s post-step prints as the job's last act, and `""` when no marker is present (#58). Runs in `selftest`'s `baseline-harness` job. |
 | `scripts/requirements.txt` | The baseline orchestrator's Python dependency, pinned by version and SHA-256 (#66): `plan` and `record` in `fleet-baseline.yml` install it with `--require-hashes` out of the `.tools` checkout, so a `pyyaml` release matching neither the cp312 manylinux x86_64 wheel nor the sdist fails the job instead of running. |
@@ -32,6 +33,8 @@ ADR-PLT-0025).
 | `scripts/nightly-promote.sh` | The nightly gate behind `fleet-nightly-promote` (issue #43): the smoke streak, the blocking label, the newest green build run and the artifact tar's sha256, then at most one `gh workflow run <executor> -f mode=promote`. A gate failing skips the night loudly (a summary row per gate, an `::notice::`, nothing dispatched) and exits 0; an API or dispatch error exits non-zero. The clock is an argument (`--today`), so a fixture pins the streak window. |
 | `scripts/nightly-promote-test.sh` | That gate's fixture harness (#43): the shipped script under a stub `gh` and a pinned clock — a green week dispatches run 501 with the tar's own sha256, one day with no run skips naming the day, one failed run skips naming the conclusion, an open blocker skips naming the issue, no green build skips naming why, a failed `proto / build` on the newest run falls through to the next, and a refused dispatch is exit 1 with a FAILED summary. Runs in `selftest`'s `nightly-logic` job. |
 | `scripts/coverage-test.sh` | The coverage gate's fixture harness (#44): runs the real script against synthetic lcov and `coverage.toml` fixtures, PASS/FAIL per case; green in this repository (no cargo, no network). |
+| `scripts/proto-trigger-check.py` | The auto-proto shape checker (#118, ADR-PLT-0025 rev 2 §9): given a service's `deploy.yml`, PASS/FAIL on the push trigger restricted to `main`, a non-empty deploy-path filter with no wildcard or docs/test path, the kept `workflow_dispatch`, one literal concurrency group with `cancel-in-progress: false`, the executor pinned by full SHA, and every `inputs.environment` reference falling back to proto. Exit 0 when the pattern holds, 1 naming every rule it breaks. |
+| `scripts/proto-trigger-test.sh` | That checker's fixture harness (#118): the tested example `.github/examples/proto-deploy.yml` must pass, and one broken fixture per failure mode must be refused with the rule named — no push trigger, a docs-only path filter, a `'**'` filter, a missing proto fallback, a per-trigger concurrency group, the manual dial removed, an unpinned executor. Runs in `selftest`'s `proto-trigger-logic` job. |
 | `scripts/runner-preflight.sh` | The runner preflight (#112): one named `tool:package` list per job, `command -v` for each, and ONE `sudo -n apt-get install` for whatever is missing (the apt lists refreshed only when absent or older than 24 h), then a re-check and an `::error::` naming anything still missing; everything present exits 0 without apt or the network, printing the wall time. `--check` never installs. The same bytes run inline as the first step of `fleet-ci`'s `gates`, `fleet-image`'s `image` and `fleet-worker-code`'s `build`, each copy taking its own list from `PREFLIGHT_TOOLS`. |
 | `scripts/runner-preflight-test.sh` | The preflight's fixture harness (#112): the shipped bytes under a fake PATH alone — complete → exit 0 with apt untouched and under 2 s; one tool missing and a fake `apt-get` → installed, exit 0; sudo `-n` refused → exit 1 with the `::error::` naming the tool; `--check` → exit 1, installing nothing — then each inlined copy byte-compared with `scripts/runner-preflight.sh` and its `PREFLIGHT_TOOLS` read. Runs in `selftest`'s `preflight-logic` job. |
 | `.github/actionlint.yaml` | actionlint's config: declares the `palupgg-ci` and `palupgg-build` self-hosted labels so the lint does not flag the `runs-on` values it cannot know. |
@@ -88,6 +91,63 @@ files at `./.github/workflows/<name>.yml`, which GitHub resolves to the same com
 caller — so it composes the commit a pull request is proposing, where a SHA would freeze the
 proof against a past copy of itself. The selftest runs on every pull request against that pull
 request's own workflow files, and again on merge (issue #73).
+
+## Auto-proto on merge — every Worker caller's `deploy.yml` (issue #118)
+
+The rule, in one sentence: a Worker service's `deploy.yml` runs on a push to `main` restricted
+to the paths that change what is deployed, with `environment: proto` and the same concurrency
+group as its manual dispatch — so a merge reaches proto automatically and a merge that touches
+only docs or tests deploys nothing (ADR-PLT-0025 rev 2 §9, in
+`PalupGG/platform` → `docs/adr/ADR-PLT-0025-ci-cd-topology.md`).
+
+`site.yml` honoured this from the start (web); every other Worker service — identity,
+marketplace, chat, rooms, mail — shipped a `deploy.yml` that was `workflow_dispatch` alone, so
+a merge sat on `main` until a person remembered to dispatch (measured 2026-12-06: rooms' and
+chat's `main` had been undeployed for days). The fix is one shape, copied by each caller:
+`.github/examples/proto-deploy.yml` is the tested example, and
+
+    python scripts/proto-trigger-check.py <service>/.github/workflows/deploy.yml
+
+answers PASS/FAIL on it. The pattern, in the caller's own file:
+
+```yaml
+on:
+  push:                                  # PATTERN: merge to main deploys proto …
+    branches: [main]
+    paths:                               # … and only for paths that change the deploy
+      - 'src/**'
+      - 'migrations/**'
+      - 'wrangler.*'
+      - 'Cargo.lock'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch:                     # the manual dial stays (test, prod promotion)
+
+concurrency:
+  group: deploy-<service>                # PATTERN: one literal group for both triggers
+  cancel-in-progress: false
+```
+
+and in the job that calls `fleet-worker-code.yml`, every `inputs.environment` reference carries
+the fallback — a push carries no inputs, so a bare reference renders empty (an empty Worker
+name, an empty GitHub environment):
+
+```yaml
+      worker_name: ${{ inputs.environment || 'proto' }}-palupgg-<service>
+      environment: ${{ inputs.environment || 'proto' }}   # PATTERN: a push can only reach proto
+```
+
+What does not change: the executor call (`mode: build`, the same `with:` block, the same
+`secrets:`), its pinned full-SHA ref, and its `validate` job — the guard is fail-closed today
+and this pattern does not touch it. What a caller must not do: a `'**'` path filter (a filter
+in disguise), `paths-ignore` instead of `paths` (fail-open), a concurrency group that varies
+per trigger (a merge and a dispatch then race), or a bare `inputs.environment` (a push would
+deploy under an empty name). `scripts/proto-trigger-test.sh` proves the checker refuses each of
+those, and `selftest`'s `proto-trigger-logic` leg runs it.
+
+The six callers adopt in their own repositories after this merges, one issue and PR each:
+`identity`, `marketplace`, `chat`, `rooms`, `mail` (a code Worker: the full pattern above) and
+`ledger` (Postgres, no Worker — the pattern does not apply until its settlement Worker exists;
+the issue there records that, so the ladder's rule is not silently dropped).
 
 ## The rail matrix (issue #36)
 

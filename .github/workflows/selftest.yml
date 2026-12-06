@@ -122,6 +122,25 @@ jobs:
       - name: The D1 resolve — shadowing config, missing row, API refusal, malformed answer (#115)
         run: bash scripts/d1-resolve-test.sh
 
+  proto-trigger-logic:
+    # Issue #118 (ADR-PLT-0025 rev 2 §9): a merge to main must reach proto without a
+    # person dispatching, so every Worker caller's deploy.yml carries the auto-proto
+    # shape documented in the README and in .github/examples/proto-deploy.yml. This leg
+    # runs the shape checker against that example and against one fixture per way the
+    # pattern can be got wrong — no push trigger, a docs-only or '**' path filter, an
+    # environment reference without the proto fallback, a per-trigger concurrency group,
+    # the manual dial removed, an unpinned executor.
+    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv (pinned; the checker runs under it, as baseline-harness does)
+        run: python3 -m pip install --quiet 'uv==0.13.12'
+
+      - name: The auto-proto caller's shape — the example plus eight broken fixtures (#118)
+        run: bash scripts/proto-trigger-test.sh
+
   nightly-logic:
     # Issue #43: the nightly test-promotion gate — the streak window (yesterday backwards),
     # the blocking label, the newest green build run, the artifact tar's digest and every
@@ -230,6 +249,7 @@ jobs:
       - image-compose-check
       - preflight-logic
       - d1-resolve-logic
+      - proto-trigger-logic
       - nightly-logic
       - postgres-fixture
       - worker-fixture
@@ -392,6 +412,8 @@ jobs:
           expect "preflight-logic" success
           echo "== the D1 id resolve, from the workflow's own bytes under a curl stub (#115) =="
           expect "d1-resolve-logic" success
+          echo "== the auto-proto caller's shape (#118, ADR-PLT-0025 rev 2 §9) =="
+          expect "proto-trigger-logic" success
           echo "== the nightly test-promotion gate (#43) =="
           expect "nightly-logic" success
           echo "== the edge smoke (#36; the two negatives invert inside the leg, #100) =="
