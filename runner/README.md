@@ -7,7 +7,7 @@ caller names a pool and gets a machine (`runs-on` is a JSON array string the wor
 | label | what it is | what it may reach |
 |---|---|---|
 | `palupgg-ci` | two replicas in the `ci-runners` namespace (`runner-statefulset.yaml`: headless Service + StatefulSet, PVC-backed registration), no Docker on the pod | `network-policy.yaml`: ingress denied from outside the namespace; egress DNS to the cluster nameservers (UDP/TCP 53) and public TCP 443 only, with every private, link-local and CGNAT range excepted |
-| `palupgg-build` | one Linux x64 host outside the cluster, carrying Docker + Compose (the Postgres twin's `services:`) and the musl toolchain; the default `runs-on` of every gate input since 2026-11-22 | `runner/palupgg-build/`: public HTTPS (TCP 443) and DNS to the host's configured resolver, with the same exclusions; `egress.nftables` there is the required rule in draft, the founder's applied form replaces it |
+| `palupgg-build` | two runners registered at the ORG level, each in its own system container on a virtualization host (Ubuntu 24.04, `actions.runner.*` systemd service as `runner`, Docker 29.1.3 + Compose for the Postgres twin's `services:`, the musl toolchain); the default `runs-on` of every gate input since 2026-11-22 | measured 2026-12-06: unfiltered — all three `inet filter` chains at `policy accept`, `DOCKER-USER` empty, a public TCP/80 request answers. `runner/palupgg-build/egress.nftables` is the required rule in draft (public HTTPS + the configured resolver, every private range refused, the `docker0` bridge covered); the founder applies it |
 
 Neither pool serves THIS repository: `.github` is the org's only public repository and the
 runner group is `allows_public_repositories: false` (ADR-PLT-0015 #3; issue #49), so a job
@@ -77,6 +77,12 @@ there yet, `kubectl create namespace ci-runners` once.
   `seccompProfile: RuntimeDefault`. No host docker socket; CI jobs are rustup + cargo +
   sh. Image builds go through the separate `packages: write` job — a different host for
   `palupgg-ci`, the musl toolchain on `palupgg-build` itself.
+- **The build pool is the opposite case, measured 2026-12-06:** its containers run a root
+  `dockerd` with the runner user in group `docker`, and the runner's `sudo -n` is
+  `(ALL) NOPASSWD: ALL` (the founder's decision, q30, because the preflight installs tools
+  with it). Both routes make a pull request's postinstall script root on the machine that
+  holds `FLEET_TOKEN`; the two accepted fixes (rootless `dockerd`, or a `dind` sidecar) and
+  the egress gap are recorded in `runner/palupgg-build/README.md`. Founder-applied.
 - The `FLEET_TOKEN` reaches jobs as a repository secret over the Actions channel;
   nothing is baked into the manifest. The registration token lives only in the
   founder-created `runner-reg` secret.
@@ -86,8 +92,10 @@ there yet, `kubectl create namespace ci-runners` once.
   link-local and CGNAT range excepted: GitHub endpoints and GHCR are reachable, and so
   are the crates index and the rust toolchain CDN the gates fetch, while the runner can
   never reach cluster services, node-local metadata or private networks. The same rule is
-  required of `palupgg-build` (`runner/palupgg-build/`), and `runner-probe.yml` proves
-  both by negative probe — a reachable port fails the job.
+  required of `palupgg-build` (`runner/palupgg-build/`: the output chain plus a forward chain
+  for its `docker0` bridge), and `runner-probe.yml` proves both by negative probe — a
+  reachable port fails the job. On `palupgg-build` that proof is a required-state claim until
+  the founder applies the rule: measured 2026-12-06 the pool's own firewall is empty.
 - **Job `services:`** (the Postgres opt-in in `fleet-ci.yml` / `fleet-e2e.yml`) need
   Docker on the runner host: the `palupgg-ci` pods have no docker socket, so DB-backed
   suites run on `palupgg-build` (or on `ubuntu-latest` when a caller overrides `runs-on`).
