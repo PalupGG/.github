@@ -138,7 +138,7 @@ jobs:
       - name: Install uv (pinned; the checker runs under it, as baseline-harness does)
         run: python3 -m pip install --quiet 'uv==0.13.12'
 
-      - name: The auto-proto caller's shape — the example plus eight broken fixtures (#118)
+      - name: The auto-proto caller's shape — the example plus seven broken fixtures (#118)
         run: bash scripts/proto-trigger-test.sh
 
   nightly-logic:
