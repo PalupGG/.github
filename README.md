@@ -10,13 +10,14 @@ ADR-PLT-0025).
 | Path | What |
 |---|---|
 | `.github/workflows/fleet-ci.yml` | The reusable workflow: the five gates (boundary selftest, boundary gate — service or kernel role, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) on the pinned toolchain, with the `FLEET_TOKEN` kernel fetch wired through the git CLI credential helper — plus an opt-in `postgres:17-alpine` service for database-backed suites, the Worker rail (`worker-tests` + `worker-smoke`), an input-gated `edge-smoke` leg that curls a deployed `/healthz` through the WAN (with `edge-smoke-expect-fail` for the composition selftest's negative fixtures, #100), an input-gated licence leg (`licence: true` runs a pinned `cargo deny check` against the caller's own `deny.toml` — ADR-PLT-0006 #4, issue #80), and the coverage leg: a pinned `cargo-llvm-cov` measures line coverage on every run, writes the summary line to the job summary, and enforces the floor the repo sets in its root `coverage.toml` (`scripts/coverage-gate.sh`; only-rises ratchet against the PR base — issue #44). |
-| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on hosted `ubuntu-latest` (the pool never serves this public repo — #49, fixed by #79): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), `coverage-logic` proves the coverage gate's floor + only-rises logic against synthetic fixtures (#44), `baseline-harness` runs the baseline orchestrator's fixture harness on every push to main (#56), and `matrix-proof` asserts the matrix from the run's job list, fails on any job that concluded `cancelled` (the #57 sibling-caller collision), and — statically — checks that every reusable runner default is a non-empty JSON array (the #62 vanish class), that the coverage leg stays in both twins, and that the licence leg is present and version-pinned in both twins (#80). |
+| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on hosted `ubuntu-latest` (the pool never serves this public repo — #49, fixed by #79): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), `coverage-logic` proves the coverage gate's floor + only-rises logic against synthetic fixtures (#44), `baseline-harness` runs the baseline orchestrator's fixture harness on every push to main (#56), `nightly-logic` proves the nightly test-promotion gate's streak, blocker, source-run, digest and loud-skip decisions against a stub `gh` (#43), and `matrix-proof` asserts the matrix from the run's job list, fails on any job that concluded `cancelled` (the #57 sibling-caller collision), and — statically — checks that every reusable runner default is a non-empty JSON array (the #62 vanish class), that the coverage leg stays in both twins, and that the licence leg is present and version-pinned in both twins (#80). |
 | `.github/workflows/fleet-e2e.yml` | The application-level e2e workflow: builds the calling repo's crate, boots the real server (`cargo run`, background), waits for the health path, runs the repo's e2e suite against the live process — with the same `FLEET_TOKEN` wiring and `postgres:17-alpine` opt-in as fleet-ci. |
 | `.github/workflows/fleet-worker.yml` | The assets-Worker **build-and-validate** workflow: builds the caller's static assets (`build_command`), validates the bundle with `wrangler deploy --dry-run`, and uploads the export as the `<service>-dist` artifact. It deploys nothing — the `deploy` job went with #70 (skipped on every caller's `pull_request` event, and its smoke keyed on a `*.workers.dev` URL a compliant Worker never prints); deploying is `fleet-worker-code.yml` (ADR-PLT-0028 §2). Wrangler owns the script, assets, and version; DNS, the tunnel, WAF, and the custom domain stay in Terraform Cloud (gitops/edge). |
 | `.github/workflows/fleet-worker-code.yml` | The Worker executor — one ladder, four modes (ADR-PLT-0028 §2): `build` (deterministic tar, sha256 digest, `versions upload` + `versions deploy <id>@100%`, 90-day artifact retention), `promote` (re-downloads the artifact from the source run and refuses on digest mismatch — same bytes, a different `worker_name`, never a rebuild), `reconcile` (version-id, same environment) and `rollback` (`wrangler rollback <version_id>`), and outputs the deployed `version_id`; Worker Versions are scoped to one script, so the artifact digest is the identity that travels. A `validate` job first refuses an unknown mode or a mode missing its inputs, so a typo'd dispatch is red instead of a green no-op. A static-assets bundle rides the same executor with `bundle_dir` and `wasm_toolchain: false`: the assets ladder `fleet-worker-promote.yml` was folded into it by #76, whose one-line ADR revision is `PalupGG/platform#219`. Resolves and patches the D1 `database_id` at deploy time (the committed placeholder never becomes a real id in any tree; the database is provisioned once by the founder with `--jurisdiction eu` — DEC-0010 rule 3 — and this workflow reads its id and never creates one), applies D1 migrations before the deploy, asserts `workers_dev`/`preview_urls` are explicitly false in the config before anything publishes (ADR-PLT-0027 §5), and smokes `base_url`'s `/healthz` for HTTP 200 **and** body `ok`. Chat's hand-run `deploy.yml` is a thin caller of this workflow now: `chat` `.github/workflows/deploy.yml` calls it. |
 | `.github/workflows/fleet-image.yml` | The container image: builds a static `x86_64-unknown-linux-musl` release binary outside Docker (the kernel fetch rides `FLEET_TOKEN` through the git CLI and never enters a build layer), then packages and pushes `ghcr.io/palupgg/<service>:main-<sha>` with `packages: write` granted to this job alone. |
 | `.github/workflows/fleet-release.yml` | The release half (ADR-PLT-0009/0013): on a `vX.Y.Z` tag — any other ref is refused — it re-runs the full gate suite on the tagged commit, builds the release profile, and publishes a GitHub Release with generated notes, leaving an existing release untouched. |
 | `.github/workflows/fleet-baseline.yml` | The baseline orchestrator (ADR-PLT-0028; caller `PalupGG/gitops`, record `releases/<environment>.yaml` there): `plan` reads the record and decides per component (deploy desired, or rollback to a ref / `previous`) via `scripts/baseline.py`, ordered by `releases/baseline-order.yaml`, with an actor allowlist gating prod; `apply` dispatches each component's executor sequentially, fail-fast, collecting the child run and its Worker version; `record` writes observed/previous back, commits, and publishes the release on a tag. Rollback is a first-class mode: it prefers the recorded version-id restore and only falls back to a digest-pinned promote. |
+| `.github/workflows/fleet-nightly-promote.yml` | The nightly test-promotion gate (issue #43; ADR-PLT-0028's named future trigger, "nightly automation, gated on the smoke suite being green for a week"): a `workflow_call` that runs three gates and dispatches at most once — the smoke streak over the last N days ending today (a day with no run is a miss before today, today's run counts the moment it lands), no open issue carrying the blocking label (`release-blocker` by default; an absent label is a pass), and the newest green build run carrying an unexpired artifact whose tar's sha256 is the `expected_digest` the executor verifies — then `gh workflow run <executor> -f mode=promote`. Every gate failing writes a summary row and an `::notice::` naming the day, the issue or the run: a skip is loud, a skip is green, and an API or dispatch error is red. The `schedule:` trigger lives in the consuming repository's caller, never here (this repository is public, holds no secrets and its token reaches only itself — see "Nightly test promotion"). |
 | `runner/README.md` | The runner pools' runbook: both org-level pools (`palupgg-ci` on the cluster, `palupgg-build` on a host) with each one's egress rule, the founder-only apply sequence for the cluster pool (the label proven before any caller flips `runs-on`) and the one-hour registration token. |
 | `runner/runner-statefulset.yaml` | The `palupgg-ci` pool itself: a headless Service plus a PVC-backed two-replica StatefulSet on the owned cluster running the restricted container profile (uid 1001, no service-account token, no privilege escalation, `ALL` capabilities dropped, `RuntimeDefault` seccomp), applied by a founder, never by an agent. |
 | `runner/network-policy.yaml` | The `palupgg-ci` pool's egress-only NetworkPolicy: ingress default-denied from outside its namespace, egress limited to DNS and public HTTPS; inert on a CNI that does not enforce NetworkPolicy. |
@@ -28,6 +29,8 @@ ADR-PLT-0025).
 | `scripts/requirements.txt` | The baseline orchestrator's Python dependency, pinned by version and SHA-256 (#66): `plan` and `record` in `fleet-baseline.yml` install it with `--require-hashes` out of the `.tools` checkout, so a `pyyaml` release matching neither the cp312 manylinux x86_64 wheel nor the sdist fails the job instead of running. |
 | `scripts/test-stub/gh` | A test double, not a tool (#56): answers the four `gh` call shapes `baseline.py` makes — the dispatch list, the POST, one run, one log — from fixtures under `$STUB_DIR`, with no network and no token. The real child-run log shape it must mimic is pinned in issue #56. |
 | `scripts/coverage-gate.sh` | The coverage floor gate behind fleet-ci's coverage leg (#44): sums lcov `LH`/`LF` across the suite, reads the repo's root `coverage.toml` floor (`line = <percent>`), fails below it, and ratchets against the PR base's file — a lowered or withdrawn floor is exit 2 no matter the measured coverage. |
+| `scripts/nightly-promote.sh` | The nightly gate behind `fleet-nightly-promote` (issue #43): the smoke streak, the blocking label, the newest green build run and the artifact tar's sha256, then at most one `gh workflow run <executor> -f mode=promote`. A gate failing skips the night loudly (a summary row per gate, an `::notice::`, nothing dispatched) and exits 0; an API or dispatch error exits non-zero. The clock is an argument (`--today`), so a fixture pins the streak window. |
+| `scripts/nightly-promote-test.sh` | That gate's fixture harness (#43): the shipped script under a stub `gh` and a pinned clock — a green week dispatches run 501 with the tar's own sha256, one day with no run skips naming the day, one failed run skips naming the conclusion, an open blocker skips naming the issue, no green build skips naming why, a failed `proto / build` on the newest run falls through to the next, and a refused dispatch is exit 1 with a FAILED summary. Runs in `selftest`'s `nightly-logic` job. |
 | `scripts/coverage-test.sh` | The coverage gate's fixture harness (#44): runs the real script against synthetic lcov and `coverage.toml` fixtures, PASS/FAIL per case; green in this repository (no cargo, no network). |
 | `scripts/runner-preflight.sh` | The runner preflight (#112): one named `tool:package` list per job, `command -v` for each, and ONE `sudo -n apt-get install` for whatever is missing (the apt lists refreshed only when absent or older than 24 h), then a re-check and an `::error::` naming anything still missing; everything present exits 0 without apt or the network, printing the wall time. `--check` never installs. The same bytes run inline as the first step of `fleet-ci`'s `gates`, `fleet-image`'s `image` and `fleet-worker-code`'s `build`, each copy taking its own list from `PREFLIGHT_TOOLS`. |
 | `scripts/runner-preflight-test.sh` | The preflight's fixture harness (#112): the shipped bytes under a fake PATH alone — complete → exit 0 with apt untouched and under 2 s; one tool missing and a fake `apt-get` → installed, exit 0; sudo `-n` refused → exit 1 with the `::error::` naming the tool; `--check` → exit 1, installing nothing — then each inlined copy byte-compared with `scripts/runner-preflight.sh` and its `PREFLIGHT_TOOLS` read. Runs in `selftest`'s `preflight-logic` job. |
@@ -208,6 +211,73 @@ Off by default: a caller that passes nothing keeps the five gates unchanged. The
 statically by `matrix-proof` — present and version-pinned in both twins, `licence` defaulting
 to `false`.
 
+## Nightly test promotion — `fleet-nightly-promote.yml` (issue #43)
+
+ADR-PLT-0028 names the trigger: *"Nightly automation is a named future trigger, gated on the
+smoke suite being green for a week."* This workflow is that gate, and it is the only thing
+that decides it — no human's memory, no second opinion at 03:00.
+
+Three gates, then at most one dispatch:
+
+| Gate | Passes when | A failure means |
+|---|---|---|
+| the smoke streak | every day of the last `streak-days` (7) **ending today, UTC** has at least one run of `smoke-workflow`, and none of that day's runs concluded anything but `success` | the summary names the day and what it did (`no run`, or `failure`) — the night is skipped |
+| the release blockers | no **open** issue carries `blocking-label` (`release-blocker` by default) | the summary names the issue numbers — an absent label is a pass (neither this repository nor web has that label today, measured 2026-12-06) |
+| the source run | a successful `build-workflow` run whose `build-job` concluded success carries an unexpired `artifact` | the summary says no green build run carries one — nothing to promote |
+
+Passing all three, the job downloads that artifact, takes the **sha256 of the tar inside it**
+(the bytes that travel, not the directory they were packed from — ADR-PLT-0025 §8) and
+dispatches `executor` with `mode=promote`, `environment`, `source_run_id` and that
+`expected_digest`. The executor re-hashes the artifact and refuses a mismatch, so the digest
+the nightly computed is checked by the thing that deploys it.
+
+A skip is **green and loud**: one summary row per gate, an `::notice::` line in the job log,
+and nothing dispatched. A skip is never a silent pass — a summary row that says `not reached`
+is how you know a gate above it stopped the night. An API error or a refused dispatch is a
+**red** job (exit 2 / exit 1): a broken gate can never read as a quiet skip.
+
+### Why the `schedule:` is in the caller, never here
+
+The three gates read and write the *caller's* repository: its smoke runs, its open issues,
+its build artifact, its executor dispatch. This repository's own token reaches only itself —
+and this repository is public and carries no secrets (ADR-PLT-0015 #1) — so a scheduled
+workflow here could do none of those three things, and a personal access token would be a new
+secret, which the issue forbids and ADR-PLT-0015 #1 refuses. The nightly therefore follows
+the same rule as every other workflow here: the content is a reusable callee, the schedule is
+a caller in the repository whose data it is.
+
+```yaml
+# .github/workflows/nightly.yml — in web (or any component repository), never here
+name: nightly
+on:
+  schedule:
+    - cron: "17 3 * * *"   # 03:17 UTC: after that day's smoke, before the working day
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  actions: write           # the promote dispatch — reusable workflows cannot elevate
+  issues: read             # the blocking label
+jobs:
+  promote:
+    uses: PalupGG/.github/.github/workflows/fleet-nightly-promote.yml@<full-commit-sha>
+    with:
+      tools-ref: <the same full commit sha>   # .tools, where scripts/nightly-promote.sh lives
+      executor: site-release.yml              # the record's executor for web today
+      environment: test                       # promote into test; prod stays tag-gated
+```
+
+**Kill-switch (founder).** Comment out the `schedule:` block in that caller, or disable the
+workflow in the repository's Actions tab: the nightly then exists only as a manual
+`workflow_dispatch`, and nothing promotes on its own. Nothing else needs touching — the
+callee holds no state and no timer. Before switching the schedule on, dispatch the caller
+once with `dry-run: true`: every gate is decided, the would-be `gh workflow run …` is printed
+with its source run and digest, and nothing is dispatched.
+
+Two things the caller does not control and this gate reports rather than assumes: web's
+`smoke.yml` has **no `schedule:`** today (one run ever, a `workflow_dispatch` on
+2026-12-05), so the streak is 0 of 7 and every night will skip naming the empty days until
+that smoke runs daily; and the streak is only as good as that suite.
+
 ## Application-level e2e — `fleet-e2e.yml`
 
 `fleet-ci.yml` gates the code; `fleet-e2e.yml` proves the **built application**: build the
@@ -281,11 +351,12 @@ step (#70):
 Every job with host needs starts with `Runner preflight` (#112): the bytes of
 `scripts/runner-preflight.sh`, inlined, checking its own named `tool:package` list — `git`
 and `gh` for the `gates` job, `git`, `tar` and `musl-gcc` for the image job, `git` and `tar`
-for the Worker build. A complete runner pays one `command -v` per tool and nothing else; a
+for the Worker build, `gh` and `jq` for the nightly gate. A complete runner pays one
+`command -v` per tool and nothing else; a
 fresh container makes one `sudo -n apt-get install` for what it lacks (`gh`, `musl-tools`)
 and re-checks. A tool that still cannot be installed fails at step one with its name, which
 is the point: the job says what it needs instead of dying three steps later. `--check` never
-installs, and the three copies are byte-compared with the source of truth by
+installs, and the four copies are byte-compared with the source of truth by
 `scripts/runner-preflight-test.sh` in the `preflight-logic` selftest leg.
 
 The pool never serves THIS repository: it is the org's only public repo and the runner group

@@ -134,14 +134,14 @@ fi
 extract() { # <workflow> — the `Runner preflight` step's run: block, dedented by ten spaces
   awk '
     /^      - name: Runner preflight$/ { f=1; next }
-    f && /^      - name: /            { exit }
+    f && /^      - (name|uses): /      { exit }
     f && /^        run: \|$/          { b=1; next }
     b && /^$/                         { print ""; next }
     b && /^          /                { sub(/^          /, ""); print; next }
     b                                 { exit }
   ' "$1"
 }
-for wf in fleet-ci.yml fleet-image.yml fleet-worker-code.yml; do
+for wf in fleet-ci.yml fleet-image.yml fleet-worker-code.yml fleet-nightly-promote.yml; do
   extract "$WF_ROOT/$wf" > "$WORK/$wf.step.sh"
   if [ ! -s "$WORK/$wf.step.sh" ]; then
     bad "T5 $wf: no 'Runner preflight' run: block could be extracted (renamed step?)"
@@ -168,6 +168,7 @@ want_list() { # <workflow> <expected substring>
 want_list fleet-ci.yml gh:gh
 want_list fleet-image.yml musl-gcc:musl-tools
 want_list fleet-worker-code.yml tar:tar
+want_list fleet-nightly-promote.yml jq:jq
 
 echo "runner-preflight: passed=$pass failed=$fail"
 [ $fail -eq 0 ]
