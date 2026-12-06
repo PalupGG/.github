@@ -1,24 +1,36 @@
 #!/usr/sbin/nft -f
-# Required egress rule for the palupgg-build host (issue #69, ADR-PLT-0015 #3).
+# Required egress rule for the palupgg-build pool (issue #69, ADR-PLT-0015 #3).
 #
 # DRAFT, not applied. The host's firewall is the founder's (fleet rule 10 — no agent
 # touches the host): they apply the equivalent in the host's own tooling and replace this
 # file with the applied form. Syntax check: `nft -c -f runner/palupgg-build/egress.nftables`.
 # To replace an existing table first: `nft delete table inet runner-egress`.
 #
-# Shape, the same as runner/network-policy.yaml gives the cluster pods: the host's own
-# processes may reach public HTTPS and the configured resolver, and nothing else - every
-# private, link-local and CGNAT range is refused by name. This is the chain that matters,
-# because a pull request's `cargo test` runs its dependencies' build scripts and
-# proc-macros on this host with FLEET_TOKEN in the environment.
+# Shape, the same as runner/network-policy.yaml gives the cluster pods: the pool may reach
+# public HTTPS and the configured resolver, and nothing else — every private, link-local and
+# CGNAT range is refused. This is the chain that matters, because a pull request's
+# `cargo test` runs its dependencies' build scripts and proc-macros on this pool with
+# FLEET_TOKEN in the environment, and the pool's own firewall is empty today (measured
+# 2026-12-06: all three `inet filter` chains at `policy accept`, `DOCKER-USER` empty).
 #
 # Loopback stays open on purpose: the Postgres twin's `services:` is published on
 # 127.0.0.1 and the job connects to it (fleet-ci.yml's gates-postgres).
 #
-# Not covered here, and the open half of #69: a `services:` container reaches out through
-# the docker bridge, which is forwarded rather than output, so this chain never sees it.
-# Give the job's compose network `internal: true`, or add a forward chain with the host's
-# bridge interface names - a founder-supplied detail (runner/palupgg-build/README.md).
+# Two things measured on 2026-12-06 shaped the order below:
+#
+# 1. The pool's resolver sits INSIDE a private range (one nameserver, the container's
+#    gateway as default route). So the resolver's port-53 accepts come BEFORE the
+#    private-range drop; in the previous order the applied rule would have cut DNS and
+#    taken every runner offline.
+# 2. A `services:` container reaches out through the docker bridge (`docker0`,
+#    172.17.0.0/16, masqueraded on egress), which is FORWARDED, not output — the output
+#    chain never sees it. The `forward` chain covers it at priority -10, ahead of Docker's
+#    own FORWARD chains at priority 0. Priority is what orders them: the order of base
+#    chains sharing a priority value is undefined (nft(8), OVERALL EVALUATION OF THE
+#    RULESET).
+#
+# Ceiling: `iifname "docker0"` matches the default bridge only. A compose custom network
+# (`br-*`) is not covered — give the job network `internal: true`, or add the interface.
 table inet runner-egress
 delete table inet runner-egress
 table inet runner-egress {
@@ -37,16 +49,45 @@ table inet runner-egress {
 	set resolver_v4 {
 		type ipv4_addr
 		flags interval
-		elements = { 203.0.113.53 } # FOUNDER-SUPPLIED: the host's configured resolver (TEST-NET-3 placeholder)
+		elements = { 203.0.113.53 } # FOUNDER-SUPPLIED: the pool's configured resolver (TEST-NET-3 placeholder)
 	}
 	chain output {
 		type filter hook output priority filter; policy drop;
 		oifname "lo" accept
 		ct state established,related accept
-		ip daddr @private_v4 drop
-		ip6 daddr { fc00::/7, fe80::/10, ::1 } drop
 		ip daddr @resolver_v4 udp dport 53 accept
 		ip daddr @resolver_v4 tcp dport 53 accept
+		ip daddr @private_v4 drop
+		ip6 daddr { fc00::/7, fe80::/10, ::1 } drop
 		tcp dport 443 accept
+	}
+	chain forward {
+		type filter hook forward priority -10; policy accept;
+		# Drop verdicts only, deliberately: an `accept` in a base chain ends the evaluation
+		# of THAT chain only — the packet then advances to the next base chain on the hook —
+		# and only a `drop` ends the whole ruleset (nft(8), OVERALL EVALUATION OF THE
+		# RULESET). So an accept here would decide nothing, and a drop is what refuses the
+		# packet before Docker's own FORWARD chains (priority 0) ever see it.
+		# `ct state new` on the port rules: DNS replies carry the container's ephemeral port
+		# as destination, and dropping those would cut the resolver.
+		#
+		# The forwarded allow-list is the output chain's, spelled as drops: public TCP/443,
+		# and DNS to @resolver_v4 — nothing else, to any address. DNS is confined to the
+		# resolver here too: a PR-supplied compose `dns:` entry or an image's resolv.conf
+		# would otherwise hand a `services:` container an arbitrary public resolver, which
+		# is the exfiltration path this rule exists to close on the runner itself.
+		# resolver_v4 holds IPv4 addresses only, so forwarded DNS is IPv4-only.
+		iifname "docker0" oifname "eth0" ct state new ip daddr @private_v4 ip daddr != @resolver_v4 drop
+		iifname "docker0" oifname "eth0" ct state new ip6 daddr { fc00::/7, fe80::/10, ::1 } drop
+		iifname "docker0" oifname "eth0" ct state new meta nfproto ipv6 udp dport 53 drop
+		iifname "docker0" oifname "eth0" ct state new meta nfproto ipv6 tcp dport 53 drop
+		iifname "docker0" oifname "eth0" ct state new udp dport 53 ip daddr != @resolver_v4 drop
+		iifname "docker0" oifname "eth0" ct state new tcp dport 53 ip daddr != @resolver_v4 drop
+		iifname "docker0" oifname "eth0" ct state new ip daddr @resolver_v4 udp dport != 53 drop
+		iifname "docker0" oifname "eth0" ct state new ip daddr @resolver_v4 tcp dport != 53 drop
+		iifname "docker0" oifname "eth0" ct state new udp dport != 53 drop
+		iifname "docker0" oifname "eth0" ct state new tcp dport != { 53, 443 } drop
+		# Ceiling: only TCP and UDP ports are examined, so forwarded ICMP is not refused
+		# here; the output chain's `policy drop` is what keeps the host's own ICMP in.
 	}
 }
