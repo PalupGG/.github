@@ -25,8 +25,9 @@
 # 2. A `services:` container reaches out through the docker bridge (`docker0`,
 #    172.17.0.0/16, masqueraded on egress), which is FORWARDED, not output — the output
 #    chain never sees it. The `forward` chain covers it at priority -10, ahead of Docker's
-#    own FORWARD chains (iptables-nft registers those at priority 0; same-priority order is
-#    registration order, so -10 is what makes this deterministic).
+#    own FORWARD chains at priority 0. Priority is what orders them: the order of base
+#    chains sharing a priority value is undefined (nft(8), OVERALL EVALUATION OF THE
+#    RULESET).
 #
 # Ceiling: `iifname "docker0"` matches the default bridge only. A compose custom network
 # (`br-*`) is not covered — give the job network `internal: true`, or add the interface.
@@ -62,16 +63,31 @@ table inet runner-egress {
 	}
 	chain forward {
 		type filter hook forward priority -10; policy accept;
-		# Drop verdicts only: anything this chain does not drop continues to Docker's own
-		# FORWARD chains, so the publish rules stay intact — an `accept` here would end hook
-		# traversal and preempt Docker's isolation of unpublished ports.
+		# Drop verdicts only, deliberately: an `accept` in a base chain ends the evaluation
+		# of THAT chain only — the packet then advances to the next base chain on the hook —
+		# and only a `drop` ends the whole ruleset (nft(8), OVERALL EVALUATION OF THE
+		# RULESET). So an accept here would decide nothing, and a drop is what refuses the
+		# packet before Docker's own FORWARD chains (priority 0) ever see it.
 		# `ct state new` on the port rules: DNS replies carry the container's ephemeral port
 		# as destination, and dropping those would cut the resolver.
+		#
+		# The forwarded allow-list is the output chain's, spelled as drops: public TCP/443,
+		# and DNS to @resolver_v4 — nothing else, to any address. DNS is confined to the
+		# resolver here too: a PR-supplied compose `dns:` entry or an image's resolv.conf
+		# would otherwise hand a `services:` container an arbitrary public resolver, which
+		# is the exfiltration path this rule exists to close on the runner itself.
+		# resolver_v4 holds IPv4 addresses only, so forwarded DNS is IPv4-only.
 		iifname "docker0" oifname "eth0" ct state new ip daddr @private_v4 ip daddr != @resolver_v4 drop
+		iifname "docker0" oifname "eth0" ct state new ip6 daddr { fc00::/7, fe80::/10, ::1 } drop
+		iifname "docker0" oifname "eth0" ct state new meta nfproto ipv6 udp dport 53 drop
+		iifname "docker0" oifname "eth0" ct state new meta nfproto ipv6 tcp dport 53 drop
+		iifname "docker0" oifname "eth0" ct state new udp dport 53 ip daddr != @resolver_v4 drop
+		iifname "docker0" oifname "eth0" ct state new tcp dport 53 ip daddr != @resolver_v4 drop
 		iifname "docker0" oifname "eth0" ct state new ip daddr @resolver_v4 udp dport != 53 drop
 		iifname "docker0" oifname "eth0" ct state new ip daddr @resolver_v4 tcp dport != 53 drop
-		iifname "docker0" oifname "eth0" ct state new ip6 daddr { fc00::/7, fe80::/10, ::1 } drop
 		iifname "docker0" oifname "eth0" ct state new udp dport != 53 drop
-		iifname "docker0" oifname "eth0" ct state new tcp dport != 443 drop
+		iifname "docker0" oifname "eth0" ct state new tcp dport != { 53, 443 } drop
+		# Ceiling: only TCP and UDP ports are examined, so forwarded ICMP is not refused
+		# here; the output chain's `policy drop` is what keeps the host's own ICMP in.
 	}
 }

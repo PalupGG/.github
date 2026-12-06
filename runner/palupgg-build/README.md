@@ -61,10 +61,15 @@ draft could not, because the topology was unmeasured:
 - the resolver is itself inside a private range, so its `53` accepts precede the private-range
   drop — in the old order the applied rule would have cut DNS and taken the runner offline;
 - a `services:` container reaches out through the `docker0` bridge, which is forwarded, not
-  output: a `forward` chain at priority `-10` (ahead of Docker's own chains) applies the same
-  allow-list to traffic leaving the container network. Ceiling: a compose custom network
-  (`br-*`) is not matched by `iifname "docker0"`; give the job network `internal: true` or add
-  its interface here if a workflow ever asks for one.
+  output: a `forward` chain at priority `-10` (ahead of Docker's own chains, which sit at
+  priority `0`; chains sharing a priority have no defined order) applies the same allow-list
+  to traffic leaving the container network — public TCP/443 and DNS to the configured
+  resolver, IPv4 only. Confining forwarded DNS to `resolver_v4` is what stops a PR-supplied
+  compose `dns:` entry or an image's `resolv.conf` from handing a `services:` container an
+  arbitrary public resolver. Ceilings: a compose custom network (`br-*`) is not matched by
+  `iifname "docker0"`; give the job network `internal: true` or add its interface here if a
+  workflow ever asks for one, and only TCP and UDP ports are examined, so forwarded ICMP is
+  not refused by this chain.
 
 Syntax: `nft -c -f runner/palupgg-build/egress.nftables`. The applied form replaces this file:
 the `resolver_v4` element is a TEST-NET placeholder and the real one is founder-supplied.
