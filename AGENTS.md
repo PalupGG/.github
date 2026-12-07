@@ -471,4 +471,20 @@ as sync PRs. Never edit it here.
 
 ## Local to this repository
 
-- Local rules: none recorded yet. This repository holds the reusable workflows and the runner setup (ADR-PLT-0009).
+- **Checks, in place of §3's five commands (no cargo here):** `actionlint`; `bash scripts/baseline-test.sh` (needs `uv`); `python3 -m py_compile scripts/baseline.py`. Each as its own command, each exit status read.
+- **End-to-end is `selftest`** (`.github/workflows/selftest.yml`), which composes each reusable
+  workflow as a caller this repository can be. On a pull request the legs that need a service
+  checkout are skipped and the rollup is green (PR #120, 2026-12-06). On `main` those legs run
+  and fail at their first gate, so the run as a whole ends `failure` there by design; the
+  `*-logic` and `baseline-harness` jobs are the ones whose success carries the assertions
+  (last measured 47716232733, 2026-12-06), and a cancelled job is a defect (#57, closed).
+- **A workflow change is every caller's change:** callers pin this repository by full commit
+  SHA and move in one deliberate wave, one target SHA per wave (#45 open; `README.md`,
+  "Callers move together"). A gate change is its own PR with a new selftest case.
+- **Public, and the pool never serves it:** this repository is the org's only public one and
+  carries no secrets (ADR-PLT-0015 #1); the runner group is `allows_public_repositories:
+  false` (ADR-PLT-0015 #3), so `selftest` pins GitHub-hosted `ubuntu-latest` explicitly, and
+  third-party code enters by full-SHA action pin or exact version only.
+- **The baseline orchestrator:** `scripts/baseline.py` serves ADR-PLT-0028; its record lives
+  in `PalupGG/gitops` (`releases/<env>.yaml`), and the prod gate is the actor allowlist inside
+  `fleet-baseline.yml` (ADR-PLT-0025 rev 2 §13).
