@@ -122,6 +122,22 @@ jobs:
       - name: The D1 resolve — shadowing config, missing row, API refusal, malformed answer (#115)
         run: bash scripts/d1-resolve-test.sh
 
+  worker-code-logic:
+    # Issue #123: the ladder must not re-run the config's build.command — build_command is
+    # the only build. The build job's validate step and the release job's strip step (the
+    # canonical scripts/strip-build-command.sh, byte-identical in both places) are extracted
+    # from the workflow and run under a stub npx against fixture configs (multi-line JSONC,
+    # TOML, static no-build, same-line fail-closed), and the upload step must inject
+    # deploy_var as --var NAME:<unix seconds> at upload time — the version fact's
+    # deployed_at, which vars bake per Version.
+    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The artifact is the only build — strip, dry-run flags, deploy var (#123)
+        run: bash scripts/worker-code-test.sh
+
   proto-trigger-logic:
     # Issue #118 (ADR-PLT-0025 rev 2 §9): a merge to main must reach proto without a
     # person dispatching, so every Worker caller's deploy.yml carries the auto-proto
@@ -249,6 +265,7 @@ jobs:
       - image-compose-check
       - preflight-logic
       - d1-resolve-logic
+      - worker-code-logic
       - proto-trigger-logic
       - nightly-logic
       - postgres-fixture
@@ -412,6 +429,8 @@ jobs:
           expect "preflight-logic" success
           echo "== the D1 id resolve, from the workflow's own bytes under a curl stub (#115) =="
           expect "d1-resolve-logic" success
+          echo "== the Worker ladder's artifact-only build and the deployed_at var (#123) =="
+          expect "worker-code-logic" success
           echo "== the auto-proto caller's shape (#118, ADR-PLT-0025 rev 2 §9) =="
           expect "proto-trigger-logic" success
           echo "== the nightly test-promotion gate (#43) =="
