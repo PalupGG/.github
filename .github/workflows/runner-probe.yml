@@ -1,9 +1,11 @@
 # Negative egress probes for the self-hosted pools (issue #69, ADR-PLT-0015 #3).
 #
-# Called from a PRIVATE repository, never scheduled here: `.github` is the org's only
-# public repository and the runner group is `allows_public_repositories: false`, so a job
-# on a pool label here queues for 24h and is cancelled (#49; ADR-PLT-0015 #3 keeps the
-# pools private-only). A private caller runs it on the pool it names:
+# Only ever a `workflow_call` — never scheduled here. Until 2026-12-10 that was forced
+# (issue #49: the runner group was `allows_public_repositories: false`, so a pool-labelled
+# job in this, the org's only public repository, queued for 24h+ and was cancelled).
+# ADR-PLT-0015 as amended by platform#231 turns GitHub-hosted runners off for the
+# organisation and the pool serves this repository too (issue #82), but a probe still only
+# makes sense where a caller names the pool it wants proved. A caller runs it on the pool it names:
 #
 #   jobs:
 #     runner-probe:

@@ -481,10 +481,12 @@ as sync PRs. Never edit it here.
 - **A workflow change is every caller's change:** callers pin this repository by full commit
   SHA and move in one deliberate wave, one target SHA per wave (#45 open; `README.md`,
   "Callers move together"). A gate change is its own PR with a new selftest case.
-- **Public, and the pool never serves it:** this repository is the org's only public one and
-  carries no secrets (ADR-PLT-0015 #1); the runner group is `allows_public_repositories:
-  false` (ADR-PLT-0015 #3), so `selftest` pins GitHub-hosted `ubuntu-latest` explicitly, and
-  third-party code enters by full-SHA action pin or exact version only.
+- **Public, and on the pool since 2026-12-10 (#82):** this repository is the org's only
+  public one and carries no secrets (ADR-PLT-0015 #1); ADR-PLT-0015 as amended by
+  platform#231 turns GitHub-hosted runners off for the organisation, so `selftest` runs
+  every leg on `["self-hosted", "palupgg-build"]` (until 2026-12-10 the pool was
+  private-only, #49, and the legs pinned hosted, #79). Third-party code enters by
+  full-SHA action pin or exact version only.
 - **The baseline orchestrator:** `scripts/baseline.py` serves ADR-PLT-0028; its record lives
   in `PalupGG/gitops` (`releases/<env>.yaml`), and the prod gate is the actor allowlist inside
   `fleet-baseline.yml` (ADR-PLT-0025 rev 2 §13).

@@ -1,18 +1,19 @@
 # Composition selftest for the reusable workflows, run in THIS repository.
 #
-# Scheduling truth (issue #49, measured 2026-11-26): the org's self-hosted pool never
-# serves this repository — this is the org's only PUBLIC repository and the runner group
-# is `allows_public_repositories: false` (ADR-PLT-0015 #3 keeps the pool private-only;
-# GitHub enforces the record: jobs on pool labels here queue 24h+ and are cancelled,
-# runs 45393012359 and 45740868134). Every leg therefore pins GitHub-hosted
-# `ubuntu-latest` explicitly — ADR-PLT-0015 #2 (execution starts on hosted runners) and
-# the founder's recommended option 1 on the issue. Hosted minutes are unmetered for a
-# public repository. The former runtime default-path legs (image-default,
-# release-default) are gone: a callee-default leg resolves to pool labels and can never
-# run here. The #62 defect class they guarded (a non-JSON runs-on default making
-# fromJSON() throw at job setup and silently vanishing the composed job) is asserted
-# statically in matrix-proof instead; the default path stays runtime-proven by the
-# private callers that ride the pool.
+# Scheduling truth (ADR-PLT-0015 as amended by platform#231; the founder's decision of
+# 2026-12-06): GitHub-hosted runners are OFF for the organisation — every job in every
+# repository runs on the self-hosted pool, so every leg here names the build pool
+# `["self-hosted", "palupgg-build"]` (Docker for the Postgres twin, the musl toolchain
+# for the image leg; `palupgg-ci` is the no-Docker cluster pool). Until 2026-12-10
+# (#82) the legs pinned GitHub-hosted `ubuntu-latest` instead: the pool was private-only
+# (issue #49 — this is the org's only PUBLIC repository, the runner group was
+# `allows_public_repositories: false`, and pool-labelled jobs queued 24h+ and were
+# cancelled: runs 45393012359 and 45740868134), so #79 moved the legs onto hosted. The
+# amendment records the flip. The former runtime default-path legs (image-default,
+# release-default) stay gone, and the #62 defect class they guarded (a non-JSON runs-on
+# default making fromJSON() throw at job setup and silently vanishing the composed job)
+# is asserted statically in matrix-proof; the default path stays runtime-proven by the
+# callers that omit `runs-on` — which now exercise it on the pool for real, here too.
 #
 # Issue #100: a workflow-only PR must be green. A composed job's check-run cannot be
 # neutralised from the caller — `continue-on-error` is invalid on a `uses:` job (run
@@ -48,14 +49,14 @@ jobs:
     # and UI all agreed it was never created).
     uses: ./.github/workflows/fleet-ci.yml
     with:
-      runs-on: '["ubuntu-latest"]'
+      runs-on: '["self-hosted", "palupgg-build"]'
       service-checkout: ${{ github.event_name != 'pull_request' }}
   coverage-logic:
     # Issue #44: the coverage gate's floor + only-rises logic, proven against
     # synthetic lcov and coverage.toml fixtures. Pure sh + awk: no cargo, no
     # network, green in this repository — the `cargo llvm-cov` step itself is
     # runtime-proven by the private callers, like every gate default path.
-    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    runs-on: [self-hosted, palupgg-build]  # the build pool; hosted runners are off for the org (platform#231)
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,7 +69,7 @@ jobs:
     # remembered it. scripts/test-stub/gh stands in for the GitHub API, so the
     # harness now proves apply (dispatch -> child run -> log) and record on a
     # failed apply against fixtures — no network, no token.
-    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    runs-on: [self-hosted, palupgg-build]  # the build pool; hosted runners are off for the org (platform#231)
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,13 +85,12 @@ jobs:
     # Cargo.toml in this repo) — that is composition proven, not a broken callee.
     # On a pull request the caller declares `service-checkout: false` instead and the
     # leg is skipped (issue #100); matrix-proof asserts the declared conclusion.
-    # Hosted explicitly: the pool cannot serve this public repository (issue #49).
     uses: ./.github/workflows/fleet-image.yml
     permissions:
       contents: read  # a job-level permissions block is exhaustive: grant everything the callee needs
       packages: write # reusable workflows cannot elevate: the caller must grant what the callee needs
     with:
-      runs-on: '["ubuntu-latest"]'  # JSON-array STRING input, hosted explicitly (#49)
+      runs-on: '["self-hosted", "palupgg-build"]'  # JSON-array STRING input, the build pool
       service: selftest
       service-checkout: ${{ github.event_name != 'pull_request' }}
   preflight-logic:
@@ -101,7 +101,7 @@ jobs:
     # a stubbed PATH in four shapes — complete, one missing, sudo refused, --check — and
     # each copy inlined in the workflows is compared byte-for-byte with
     # scripts/runner-preflight.sh, so a step that drifts from the source of truth reds here.
-    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    runs-on: [self-hosted, palupgg-build]  # the build pool; hosted runners are off for the org (platform#231)
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,7 +114,7 @@ jobs:
     # curl stub — run in a caller checkout whose wrangler config maps the probed name to a
     # placeholder id, the exact shape that made the step ask the API for the placeholder and
     # die 7404 (chat run 47661707379). Also pins the three fail-closed classes.
-    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    runs-on: [self-hosted, palupgg-build]  # the build pool; hosted runners are off for the org (platform#231)
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -130,7 +130,7 @@ jobs:
     # TOML, static no-build, same-line fail-closed), and the upload step must inject
     # deploy_var as --var NAME:<unix seconds> at upload time — the version fact's
     # deployed_at, which vars bake per Version.
-    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    runs-on: [self-hosted, palupgg-build]  # the build pool; hosted runners are off for the org (platform#231)
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,7 +146,7 @@ jobs:
     # pattern can be got wrong — no push trigger, a docs-only or '**' path filter, an
     # environment reference without the proto fallback, a per-trigger concurrency group,
     # the manual dial removed, an unpinned executor.
-    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    runs-on: [self-hosted, palupgg-build]  # the build pool; hosted runners are off for the org (platform#231)
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,7 +161,7 @@ jobs:
     # Issue #43: the nightly test-promotion gate — the streak window (yesterday backwards),
     # the blocking label, the newest green build run, the artifact tar's digest and every
     # loud skip — against a stub `gh` and a pinned clock. No network, no token, no repo.
-    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    runs-on: [self-hosted, palupgg-build]  # the build pool; hosted runners are off for the org (platform#231)
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -175,7 +175,7 @@ jobs:
     permissions:
       contents: write # reusable workflows cannot elevate: the caller must grant what the callee needs
     with:
-      runs-on: '["ubuntu-latest"]'  # JSON-array STRING input, hosted explicitly (#49)
+      runs-on: '["self-hosted", "palupgg-build"]'  # JSON-array STRING input, the build pool
   postgres-fixture:
     # Issue #36 fixture caller on the Postgres rail: `gates` must be SKIPPED and
     # `gates-postgres` must RUN (it fails at the boundary gate here — no scripts/ —
@@ -184,8 +184,8 @@ jobs:
     # here anyway) and `postgres-runs-on` for `gates-postgres`.
     uses: ./.github/workflows/fleet-ci.yml
     with:
-      runs-on: '["ubuntu-latest"]'
-      postgres-runs-on: '["ubuntu-latest"]'
+      runs-on: '["self-hosted", "palupgg-build"]'
+      postgres-runs-on: '["self-hosted", "palupgg-build"]'
       postgres: true
       service-checkout: ${{ github.event_name != 'pull_request' }}
   worker-fixture:
@@ -195,7 +195,7 @@ jobs:
     # asserted green on every event.
     uses: ./.github/workflows/fleet-ci.yml
     with:
-      runs-on: '["ubuntu-latest"]'
+      runs-on: '["self-hosted", "palupgg-build"]'
       worker-tests: true
       service-checkout: ${{ github.event_name != 'pull_request' }}
   edge-smoke-pass:
@@ -205,7 +205,7 @@ jobs:
     # a runner egress the WAF does not allowlist, or a blip, warns and continues.
     uses: ./.github/workflows/fleet-ci.yml
     with:
-      runs-on: '["ubuntu-latest"]'
+      runs-on: '["self-hosted", "palupgg-build"]'
       edge-smoke-url: https://proto.palup.gg/healthz
       edge-smoke-version: ok
       service-checkout: ${{ github.event_name != 'pull_request' }}
@@ -218,7 +218,7 @@ jobs:
     # from the caller — measured on runs 47326347242 and 47326495921).
     uses: ./.github/workflows/fleet-ci.yml
     with:
-      runs-on: '["ubuntu-latest"]'
+      runs-on: '["self-hosted", "palupgg-build"]'
       edge-smoke-url: https://example.com/healthz
       edge-smoke-version: ok
       edge-smoke-expect-fail: true
@@ -229,7 +229,7 @@ jobs:
     # inversion as above (issue #100).
     uses: ./.github/workflows/fleet-ci.yml
     with:
-      runs-on: '["ubuntu-latest"]'
+      runs-on: '["self-hosted", "palupgg-build"]'
       edge-smoke-url: https://example.com/
       edge-smoke-version: palupgg-selftest-expected-version-marker
       edge-smoke-expect-fail: true
@@ -239,7 +239,7 @@ jobs:
     # must NOT fail the leg — timeout + continue, per the edge smoke contract.
     uses: ./.github/workflows/fleet-ci.yml
     with:
-      runs-on: '["ubuntu-latest"]'
+      runs-on: '["self-hosted", "palupgg-build"]'
       edge-smoke-url: https://palupgg-selftest-no-such-host.invalid/healthz
       edge-smoke-version: ok
       service-checkout: ${{ github.event_name != 'pull_request' }}
@@ -251,11 +251,10 @@ jobs:
     # the evidence, not a red run. Issue #100: on a pull request the gates legs are
     # declared skipped instead, so a workflow PR's rollup is green and a leg that
     # vanished still reds here.
-    # Hosted explicitly: the pool cannot serve this public repository (issue #49;
-    # the old "hosted minutes quota" reason is dead — hosted minutes are unmetered
-    # for a public repo). The runtime default-path legs (image-default,
-    # release-default) were removed with #49 — a callee-default leg resolves to
-    # pool labels and can never run here; the #62 vanish class is asserted
+    # Hosted runners are off for the organisation (ADR-PLT-0015 as amended by
+    # platform#231), so the pool serves this job too (issue #82; until then the
+    # pool was private-only, #49). The runtime default-path legs (image-default,
+    # release-default) stay removed with #49; the #62 vanish class is asserted
     # statically below instead.
     if: always()
     needs:
@@ -274,7 +273,7 @@ jobs:
       - edge-smoke-wrong-url
       - edge-smoke-stale-version
       - edge-smoke-no-answer
-    runs-on: ubuntu-latest  # hosted explicitly; the pool never serves this repo (#49)
+    runs-on: [self-hosted, palupgg-build]  # the build pool; hosted runners are off for the org (platform#231)
     permissions:
       contents: read
       actions: read # the job-list endpoint needs it; everything else stays contents: read
@@ -292,9 +291,9 @@ jobs:
           set -euo pipefail
           # Issue #62: a runs-on default that is not a JSON array makes fromJSON()
           # throw at job setup and the composed job VANISHES silently — green run,
-          # missing leg. The runtime default-path legs cannot run here (issue #49:
-          # the pool never serves this public repo), so the defect class is pinned
-          # statically instead; house style is a single-quoted JSON-array default.
+          # missing leg. The runtime default-path legs stay removed (issue #49),
+          # so the defect class is pinned statically instead; house style is a
+          # single-quoted JSON-array default.
           check_default() { # <file> <input-name>
             local file=".github/workflows/$1" input="$2" val
             val=$(awk -v inp="$input" '

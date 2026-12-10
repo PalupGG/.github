@@ -10,7 +10,7 @@ ADR-PLT-0025).
 | Path | What |
 |---|---|
 | `.github/workflows/fleet-ci.yml` | The reusable workflow: the five gates (boundary selftest, boundary gate — service or kernel role, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) on the pinned toolchain, with the `FLEET_TOKEN` kernel fetch wired through the git CLI credential helper — plus an opt-in `postgres:17-alpine` service for database-backed suites, the Worker rail (`worker-tests` + `worker-smoke`), an input-gated `edge-smoke` leg that curls a deployed `/healthz` through the WAN (with `edge-smoke-expect-fail` for the composition selftest's negative fixtures, #100), an input-gated licence leg (`licence: true` runs a pinned `cargo deny check` against the caller's own `deny.toml` — ADR-PLT-0006 #4, issue #80), and the coverage leg: a pinned `cargo-llvm-cov` measures line coverage on every run, writes the summary line to the job summary, and enforces the floor the repo sets in its root `coverage.toml` (`scripts/coverage-gate.sh`; only-rises ratchet against the PR base — issue #44). |
-| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on hosted `ubuntu-latest` (the pool never serves this public repo — #49, fixed by #79): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), `coverage-logic` proves the coverage gate's floor + only-rises logic against synthetic fixtures (#44), `baseline-harness` runs the baseline orchestrator's fixture harness on every push to main (#56), `nightly-logic` proves the nightly test-promotion gate's streak, blocker, source-run, digest and loud-skip decisions against a stub `gh` (#43), `worker-code-logic` proves the Worker ladder's artifact-only build — the strip and validate steps from the workflow's own bytes under a stub `npx`, and the `deploy_var` injection (#123) — and `matrix-proof` asserts the matrix from the run's job list, fails on any job that concluded `cancelled` (the #57 sibling-caller collision), and — statically — checks that every reusable runner default is a non-empty JSON array (the #62 vanish class), that the coverage leg stays in both twins, and that the licence leg is present and version-pinned in both twins (#80); and `proto-trigger-logic` runs the auto-proto shape checker against the tested example and seven broken fixtures (#118). |
+| `.github/workflows/selftest.yml` | Composition selftests for the reusable workflows, every leg on the self-hosted build pool `["self-hosted", "palupgg-build"]` (ADR-PLT-0015 as amended by platform#231: hosted runners are off for the organisation — the hosted detour was #79's fix for #49's private-only pool, undone by #82): fixture callers prove which legs run per rail, edge-smoke fixtures prove the smoke contract (pass, wrong URL, stale version, network blip), `coverage-logic` proves the coverage gate's floor + only-rises logic against synthetic fixtures (#44), `baseline-harness` runs the baseline orchestrator's fixture harness on every push to main (#56), `nightly-logic` proves the nightly test-promotion gate's streak, blocker, source-run, digest and loud-skip decisions against a stub `gh` (#43), `worker-code-logic` proves the Worker ladder's artifact-only build — the strip and validate steps from the workflow's own bytes under a stub `npx`, and the `deploy_var` injection (#123) — and `matrix-proof` asserts the matrix from the run's job list, fails on any job that concluded `cancelled` (the #57 sibling-caller collision), and — statically — checks that every reusable runner default is a non-empty JSON array (the #62 vanish class), that the coverage leg stays in both twins, and that the licence leg is present and version-pinned in both twins (#80); and `proto-trigger-logic` runs the auto-proto shape checker against the tested example and seven broken fixtures (#118). |
 | `.github/workflows/fleet-e2e.yml` | The application-level e2e workflow: builds the calling repo's crate, boots the real server (`cargo run`, background), waits for the health path, runs the repo's e2e suite against the live process — with the same `FLEET_TOKEN` wiring and `postgres:17-alpine` opt-in as fleet-ci. |
 | `.github/workflows/fleet-worker.yml` | The assets-Worker **build-and-validate** workflow: builds the caller's static assets (`build_command`), validates the bundle with `wrangler deploy --dry-run`, and uploads the export as the `<service>-dist` artifact. It deploys nothing — the `deploy` job went with #70 (skipped on every caller's `pull_request` event, and its smoke keyed on a `*.workers.dev` URL a compliant Worker never prints); deploying is `fleet-worker-code.yml` (ADR-PLT-0028 §2). Wrangler owns the script, assets, and version; DNS, the tunnel, WAF, and the custom domain stay in Terraform Cloud (gitops/edge). |
 | `.github/workflows/fleet-worker-code.yml` | The Worker executor — one ladder, four modes (ADR-PLT-0028 §2): `build` (deterministic tar, sha256 digest, `versions upload` + `versions deploy <id>@100%`, 90-day artifact retention), `promote` (re-downloads the artifact from the source run and refuses on digest mismatch — same bytes, a different `worker_name`, never a rebuild), `reconcile` (version-id, same environment) and `rollback` (`wrangler rollback <version_id>`), and outputs the deployed `version_id`; Worker Versions are scoped to one script, so the artifact digest is the identity that travels. A `validate` job first refuses an unknown mode or a mode missing its inputs, so a typo'd dispatch is red instead of a green no-op. A static-assets bundle rides the same executor with `bundle_dir` and `wasm_toolchain: false`: the assets ladder `fleet-worker-promote.yml` was folded into it by #76, whose one-line ADR revision is `PalupGG/platform#219`. Resolves and patches the D1 `database_id` at deploy time (the committed placeholder never becomes a real id in any tree; the database is provisioned once by the founder with `--jurisdiction eu` — DEC-0010 rule 3 — and this workflow reads its id and never creates one), applies D1 migrations before the deploy, asserts `workers_dev`/`preview_urls` are explicitly false in the config before anything publishes (ADR-PLT-0027 §5), and smokes `base_url`'s `/healthz` for HTTP 200 **and** body `ok`. The ephemeral config wrangler is invoked with carries no `build.command` (#123): wrangler re-runs it on every deploy path in an environment without the caller's stamps, which would rebuild the bundle before it is packed or uploaded — `build_command` is the only build, and the Version uploaded is the packed artifact, never a rebuild (this is what makes `promote`'s "never rebuild" true). A `deploy_var` input injects the deploy time as unix seconds into a named Worker var at upload (`--var` merges per key; the version fact's `deployed_at`, e.g. chat's `CHAT_DEPLOYED_AT`). Chat's hand-run `deploy.yml` is a thin caller of this workflow now: `chat` `.github/workflows/deploy.yml` calls it. |
@@ -180,9 +180,10 @@ a clean run while catching a seeded diff — plus DEC-0011 (nightly export to R2
 and recorded restore, reconciliation read by a human, human approval on every movement).
 Until that record changes, no matrix leg runs the ledger's gates without Postgres.
 
-The selftest is meant to prove the matrix on every push to main. #79 moved its legs off the
-pool onto hosted `ubuntu-latest` (the pool never serves this public repo — #49's cause,
-closed). The fixtures are in place: the `postgres-fixture` caller must run
+The selftest is meant to prove the matrix on every push to main. #82 moved its legs back
+onto the pool (ADR-PLT-0015 as amended by platform#231: hosted runners are off for the
+organisation; the hosted detour was #79's fix for #49's private-only pool). The fixtures
+are in place: the `postgres-fixture` caller must run
 `gates-postgres` and skip `gates`, the `worker-fixture` must run `gates` + `worker-smoke` and
 skip `gates-postgres`, and `matrix-proof` reads the run's job list and fails on any deviation.
 
@@ -397,9 +398,8 @@ jobs:
 ## Runner pools
 
 Two self-hosted pools, both registered at the org level, so a caller names a pool and gets a
-machine; GitHub-hosted `ubuntu-latest` remains only as an override — hosted images ship
-rustup, and the pinned toolchain installs on first use, so no ladder carries a `curl | sh`
-step (#70):
+machine — there is no hosted fallback: GitHub-hosted runners are off for the organisation
+(ADR-PLT-0015 as amended by platform#231, the founder's decision of 2026-12-06). The pools ship the pinned toolchain, so no ladder carries a `curl | sh` step (#70):
 
 - `palupgg-ci` — the cluster pool (`runner/`: a headless Service and a two-replica StatefulSet
   with no Docker): the version and rollback jobs of the Worker executor
@@ -423,20 +423,18 @@ is the point: the job says what it needs instead of dying three steps later. `--
 installs, and the four copies are byte-compared with the source of truth by
 `scripts/runner-preflight-test.sh` in the `preflight-logic` selftest leg.
 
-The pool never serves THIS repository: it is the org's only public repo and the runner group
-is `allows_public_repositories: false` (ADR-PLT-0015 #3 keeps the pool private-only; GitHub
-enforces the record — pool-labelled jobs here queue for 24h+ and are cancelled, issue #49).
-Every workflow that triggers here (selftest) pins GitHub-hosted `ubuntu-latest` explicitly —
-hosted minutes are unmetered for a public repository, and ADR-PLT-0015 #2 records that
-execution starts on hosted runners. The reusable workflows' runner defaults stay
-`["self-hosted", "palupgg-build"]` for the private callers that omit `runs-on`; a runtime
-proof of a callee default is impossible here, so the selftest asserts statically that every
-reusable runner default is a non-empty JSON array (the issue #62 vanish class) and the
-private callers prove the default path in reality.
+Every workflow that triggers here (selftest) runs its legs on the pool labels
+`["self-hosted", "palupgg-build"]` — ADR-PLT-0015 as amended by platform#231 turns
+GitHub-hosted runners off for the organisation; until 2026-12-10 the pool was private-only
+(issue #49) and the legs pinned GitHub-hosted `ubuntu-latest` instead (#79, undone by #82).
+The reusable workflows' runner defaults stay `["self-hosted", "palupgg-build"]`, so a
+caller that omits `runs-on` now exercises the default path for real here too; the selftest
+still asserts statically that every reusable runner default is a non-empty JSON array (the
+issue #62 vanish class).
 
 `runs-on` is a JSON array *string*, not a bare label: a job reads it with `fromJSON()`, so a
 caller overrides a default with
-`with: { runs-on: '["self-hosted", "palupgg-build"]' }` or `'["ubuntu-latest"]'`.
+`with: { runs-on: '["self-hosted", "palupgg-build"]' }`.
 
 ## Dependencies this repository runs
 

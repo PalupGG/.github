@@ -9,11 +9,11 @@ caller names a pool and gets a machine (`runs-on` is a JSON array string the wor
 | `palupgg-ci` | two replicas in the `ci-runners` namespace (`runner-statefulset.yaml`: headless Service + StatefulSet, PVC-backed registration), no Docker on the pod | `network-policy.yaml`: ingress denied from outside the namespace; egress DNS to the cluster nameservers (UDP/TCP 53) and public TCP 443 only, with every private, link-local and CGNAT range excepted |
 | `palupgg-build` | two runners registered at the ORG level, each in its own system container on a virtualization host (Ubuntu 24.04, `actions.runner.*` systemd service as `runner`, Docker 29.1.3 + Compose for the Postgres twin's `services:`, the musl toolchain); the default `runs-on` of every gate input since 2026-11-22 | measured 2026-12-06: unfiltered — all three `inet filter` chains at `policy accept`, `DOCKER-USER` empty, a public TCP/80 request answers. `runner/palupgg-build/egress.nftables` is the required rule in draft (public HTTPS + the configured resolver, every private range refused, the `docker0` bridge covered); the founder applies it |
 
-Neither pool serves THIS repository: `.github` is the org's only public repository and the
-runner group is `allows_public_repositories: false` (ADR-PLT-0015 #3; issue #49), so a job
-on either label here queues for 24h and is cancelled. Every workflow that triggers in this
-repository pins hosted `ubuntu-latest`, and `runner-probe.yml` is a `workflow_call` that a
-PRIVATE repository runs on the pool.
+Both pools serve every repository now: ADR-PLT-0015 as amended by platform#231 turns
+GitHub-hosted runners off for the organisation, and until 2026-12-10 the runner group was
+`allows_public_repositories: false`, so `.github`'s pool-labelled jobs queued 24h+ and were
+cancelled (issue #49) and the selftest pinned hosted `ubuntu-latest` instead (#79, undone by
+#82). `runner-probe.yml` stays a `workflow_call` that a caller runs on the pool it wants probed.
 
 Cluster applies are founder actions: no kubeconfig exists on agent hosts, and a
 registration token is founder-only to mint (fleet rule 10) — it expires in 1 hour.
@@ -98,6 +98,7 @@ there yet, `kubectl create namespace ci-runners` once.
   the founder applies the rule: measured 2026-12-06 the pool's own firewall is empty.
 - **Job `services:`** (the Postgres opt-in in `fleet-ci.yml` / `fleet-e2e.yml`) need
   Docker on the runner host: the `palupgg-ci` pods have no docker socket, so DB-backed
-  suites run on `palupgg-build` (or on `ubuntu-latest` when a caller overrides `runs-on`).
-  The `palupgg-build` host's Docker story — rootless daemon or `dind` sidecar, never the
+  suites run on `palupgg-build` (hosted runners are off for the organisation — ADR-PLT-0015
+  as amended by platform#231 — so there is no hosted override any more). The
+  `palupgg-build` host's Docker story — rootless daemon or `dind` sidecar, never the
   host socket — is recorded in `runner/palupgg-build/README.md`.
