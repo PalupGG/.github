@@ -1,51 +1,59 @@
-<!-- fleet:begin source=PalupGG/platform@main sha256=21253667a079a752 · edit in PalupGG/platform, never here · local rules go below fleet:end -->
+<!-- fleet:begin source=PalupGG/platform@main sha256=ad43e70d26b22651 · edit in PalupGG/platform, never here · local rules go below fleet:end -->
 # AGENTS.md — PalupGG fleet
 
 PalupGG is a marketplace where adults book paid one-to-one gaming sessions with verified
-providers. Fifteen repositories: the five services (identity, marketplace, ledger, chat,
-web), the kernel crate, the console, rooms, mail, gitops, the platform and headquarters
-documentation repositories, the `.github` workflow repository, agent-skills and the
-analysis archive. Everything above `fleet:end` is one block, distributed to the other
-repositories as sync PRs (ADR-PLT-0011); the section below it is local to this repository.
+providers. Fifteen repositories: the services (identity, marketplace, ledger, chat, web, rooms,
+mail), the kernel crate, the console, gitops, the platform and headquarters documentation
+repositories, the `.github` workflow repository, agent-skills and the analysis archive.
+Everything above `fleet:end` is one block, distributed to the other repositories as sync PRs
+(ADR-PLT-0011); the section below it is local to this repository.
 
 Read, in order: this block → the local section → `FEATURES.md` (code repositories) → your issue.
 
-State, measured 2026-11-19 — one claim per line, each checkable by a command (workflow runs:
+State, measured 2026-12-06 — one claim per line, each checkable by a command (workflow runs:
 `gh run list -R PalupGG/<repo> --branch main`; releases: `gitops/releases/<env>.yaml`; PRs:
 `gh pr view`; hostnames: `curl -sI`):
 
 - CI gates PRs and main pushes in every code repository; green on `main` today in kernel,
-  identity, marketplace and ledger (kernel 44356588769; identity 44417401280 plus its auth
-  `flow` 44417401009; marketplace 44392729122; ledger 44386134361, its `e2e` 44386134738 and
-  the D1 money-gate `proofs` 44386133775).
-- Red on `main` today, named: chat `ci` failing at the image push since 2026-11-17
-  (44213674681; `e2e` last green 2026-11-16, 43936677621); rooms `ci` failing (44378270734);
-  web `ci` green but `site` failing on the newest pushes (44420111548); `.github` selftest
-  failing on 2026-11-17 (44140370536, later runs cancelled); console has no `main` run yet.
-- web, chat and identity run as proto Workers (ADR-PLT-0029 rev 2): web serves the three
-  hostnames; chat and identity have no hostname of their own (ADR-PLT-0027) and ride web's
-  `CHAT` and `IDENTITY` service bindings (`site/wrangler.jsonc`); identity went live
-  2026-11-18 (first green deploy 44417680588); chat has served through its binding since the
-  2026-11-17 measurement in the master plan.
+  identity, marketplace, ledger, web and mail (kernel `ci` 47662371686; identity `ci`
+  47687086589, `flow` 47687086271 and `deploy` 47678363950; marketplace `ci` 47685179998 and
+  `deploy-proto` 47654190556; ledger `ci` 47690635435, `d1` 47690635284 and `e2e` 47690635430;
+  web `ci` 47687842334 and `site` 47687842387; mail `ci` 47691012975 and `deploy` 47704975736).
+- Red or not running on `main` today, named: chat's `deploy` fails at "Upload Worker Version"
+  (47691206211; its `ci` 47690106805 is green); rooms' `ci` was cancelled at `Gate — tests`
+  (47258833241; its `deploy` 47654258587 is green); `.github`'s `selftest` fails at
+  `Gate — boundary selftest` and `image-compose-check` at "Build static release binary"
+  (47705646293); gitops' `edge plan`, `edge audit` and `edge drift` fail on the S3 state
+  signature before any Terraform diff (47704412710, 47655636020, 47657008429); console has no
+  `main` run yet.
+- Six components run as Workers (ADR-PLT-0029 rev 2): web serves the three hostnames;
+  identity, chat, marketplace and rooms have no hostname of their own (ADR-PLT-0027) and ride
+  web's `IDENTITY`, `CHAT`, `MARKETPLACE` and `ROOMS` service bindings
+  (`site/wrangler.jsonc`); mail has none at all and is reached only through identity's `EMAIL`
+  binding. Measured 2026-12-06: `/api/chat/healthz`, `/api/marketplace/healthz` and
+  `/api/rooms/healthz` answer 200 `ok` through proto.
 - `proto.palup.gg`, `test.palup.gg` and the IP-gated apex `palup.gg` answer `/healthz` with
-  200 and the pages carry `noindex` (checked 2026-11-19); prod's one trigger is an annotated
-  `vYYYY.MM.DD` tag in gitops (ADR-PLT-0028 §7) — no gitops tag exists yet; the prod record
-  row came from the open #52 drill (b63037ff, 2026-11-18).
-- The four stateful services hold real state: identity on D1 (ADR-PLT-0031), chat on D1 +
-  Durable Objects (ADR-PLT-0030), marketplace on Postgres with its settlement steps on D1
-  (ADR-PLT-0032; marketplace #24, #25 closed), ledger on Postgres, parked off the live path
-  by the settlement plan (ledger #20).
+  200 and carry `x-robots-tag: noindex` (checked 2026-12-06); prod's one trigger is an annotated
+  `vYYYY.MM.DD` tag in gitops (ADR-PLT-0028 §7) — no gitops tag exists yet.
+- Data planes: D1 for identity, chat and marketplace (ADR-PLT-0031, 0030, 0032 — marketplace's
+  `wrangler.toml` declares `[[d1_databases]]` over SQLite-dialect migrations); Durable Objects
+  for chat (`Thread`) and rooms (`Room`, `Lobby`); rooms holds no database and mail none at all
+  (`MAIL_KV` keeps send records and counters, never an address). Ledger is the one Postgres
+  service and stays parked off the live path (ledger #20).
 - `gitops/releases/<env>.yaml` carries `desired` and `observed` per component
-  (ADR-PLT-0028 §4; `baseline-order.yaml` fixes the promotion order, §6); the nightly drift
-  job skips its live compare until the `CLOUDFLARE_DRIFT_TOKEN`/`CLOUDFLARE_ACCOUNT_ID`
-  secrets exist (founder gate), so rows lag live — identity's row still reads "never
-  deployed" against the 2026-11-18 deploy.
-- Every service still pins kernel `v0.2.0` (`tag =` in each `Cargo.toml`); `v0.2.0` is the
-  newest kernel tag (checked 2026-11-19).
+  (ADR-PLT-0028 §4; `baseline-order.yaml` fixes the promotion order, §6); the nightly drift job
+  now runs its live compare (47640555224) but no workflow writes the record, so rows lag live —
+  identity and chat read `unknown`, rooms and mail have no row, and only web reads `deployed`.
+- Eight code repositories (kernel, identity, marketplace, ledger, chat, web, rooms, mail) build
+  on one toolchain (`rust-toolchain.toml`: 1.98.1); the seven consumers pin kernel `v0.2.0`
+  (`tag =` in each `Cargo.toml`) and `v0.2.0` is the newest tag (checked 2026-12-06).
 - Work dispatches through the `headquarters` DEC-0013 issue queue
-  (`DEC-0013-issue-queue-master-plan.md`): issues open just-in-time, at most one
-  `agent-ready` issue per repository, promoted when the repository's lane frees
-  (`gh issue list --label agent-ready` per repository).
+  (`DEC-0013-issue-queue-master-plan.md`): issues open just-in-time. **One `agent-ready` issue
+  per repository is the default**; a second lane may run in the same repository only when that
+  issue declares a `Touches:` file list disjoint from every live lane's claim there, otherwise
+  the repository stays serial. A claim is the paths a lane said it would touch; the merge gate
+  refuses a PR whose diff reaches into another live lane's claim, and claims are released when
+  the PR merges (`gh issue list --label agent-ready` per repository).
 
 ## 0. Reading rules
 
@@ -96,8 +104,9 @@ State, measured 2026-11-19 — one claim per line, each checkable by a command (
    PR that adds it.
 8. **No secrets, no personal data** in trees, fixtures, logs, issues, PRs or screenshots.
    Ordinary configuration comes from `<SERVICE>_*` environment variables. Key material is a
-   mounted file (`*_FILE`), never an environment variable (ADR-PLT-0010 #2). Test data is
-   synthetic.
+   mounted file (`*_FILE`), never an environment variable (ADR-PLT-0010 #2); a Worker has no
+   mounted file, so there the key is a Worker secret, never a var and never the bundle (the
+   recorded deviation — ADR-PLT-0031 #4). Test data is synthetic.
 9. **Documentation repositories hold no code** (`platform`, `headquarters`; DEC-0005): no
    scripts, no CI workflows, nothing that compiles or runs. Markdown, mermaid and JSON-Schema
    goldens only.
@@ -137,8 +146,8 @@ recorded decision. Also stop when the issue and a decision disagree.
 
 ## 3. Verification
 
-Code repositories (kernel, identity, marketplace, ledger, chat, web): run each gate as its own
-command and read its exit status.
+Code repositories (kernel, identity, marketplace, ledger, chat, web, rooms, mail): run each
+gate as its own command and read its exit status.
 
 ```sh
 sh scripts/check-boundaries.sh --selftest
@@ -148,12 +157,13 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI is live (measured 2026-11-16): the org reusable workflow gates PRs with `fleet / gates`,
-`fleet / gates-postgres`, `image` and `release`, and runs `ci` on main pushes in all six code
-repositories (+ `e2e` in ledger and chat, `site` in web, `baseline` in gitops). You still run
-the five gates locally as above and paste their output into the PR, and the PR's CI must be
-green on the exact commit you push. Documentation repositories and `gitops` have no cargo
-gates; there, review is the check (links, numbering, the name rule).
+CI is live (measured 2026-12-06): the org reusable workflows in `.github` gate PRs and run
+`ci` on main pushes in all eight code repositories, plus `deploy` in identity, marketplace,
+chat, rooms and mail, `d1` and `e2e` in ledger, `flow` in identity, `site` and `runner-probe`
+in web, and `checks`/`drift`/`edge *`/`uptime` in gitops. You still run the five gates locally
+as above and paste their output into the PR, and the PR's CI must be green on the exact commit
+you push. Documentation repositories and `gitops` have no cargo gates; there, review is the
+check (links, numbering, the name rule).
 
 - Never report green from a chained command (`&&`, `;`, a pipe into `tail` or `grep`), from
   memory, or from an earlier commit. Before "done": `git status` is clean, and
@@ -191,13 +201,14 @@ gates; there, review is the check (links, numbering, the name rule).
 
 ## 4. Kernel and tags
 
-- The kernel holds `kernel::money` and `kernel::telemetry`, nothing else until an ADR adds to
-  it. Its dependencies must be on the gate allowlist (`tracing`, `tracing-subscriber`;
-  `serde` since v0.2 per ADR-PLT-0012). Extending the allowlist is an ADR plus a gate change
-  in the same PR.
+- The kernel holds `kernel::money`, `kernel::telemetry` and `kernel::error` (the error
+  envelope, ADR-PLT-0012 #2), nothing else until an ADR adds to it. Its dependencies must be
+  on the gate allowlist (`tracing`, `tracing-subscriber`; `serde` since v0.2 per
+  ADR-PLT-0012). Extending the allowlist is an ADR plus a gate change in the same PR.
 - Consumers pin a tag, never a branch or rev:
   `kernel = { git = "https://github.com/PalupGG/kernel", tag = "v0.2.0" }`.
-  All five services pin `v0.2.0` (bumped 2026-11-13; check each `Cargo.toml`).
+  All seven consumers (identity, marketplace, ledger, chat, web, rooms, mail) pin `v0.2.0`
+  (check each `Cargo.toml`).
 - Tags are immutable; a fix is a new tag. A moved tag desynchronises every `Cargo.lock`.
 - Before 1.0, a breaking change takes the next minor (`v0.2.0`) and is announced in `platform`
   (ADR or spec note) before it merges.
@@ -207,29 +218,31 @@ gates; there, review is the check (links, numbering, the name rule).
   git CLI (`.cargo/config.toml`: `net.git-fetch-with-cli = true`). Never put a token in a URL,
   `Cargo.toml`, git config or a log. A failed fetch is an access problem: report it. Never
   vendor the kernel or swap in a path dependency.
-- One toolchain pin (`rust-toolchain.toml`: 1.98.1, edition 2024) in all six code
-  repositories. Bump all six together.
+- One toolchain pin (`rust-toolchain.toml`: 1.98.1, edition 2024) in all eight code
+  repositories. Bump all eight together.
 
 ## 5. Deployment (`gitops`)
 
 - `PalupGG/gitops` is the only deployment truth (ADR-PLT-0009). Service repositories hold
   no deployment manifests; personal infrastructure repositories hold nothing for this product.
-- Layout: `apps/<service>/{base,staging,prod}`, `clusters/` (one ArgoCD app-of-apps root per
-  cluster), `secrets/` (SOPS + age).
-- Images: `ghcr.io/palupgg/<service>`, tagged `main-<short-sha>` on every merge and
-  `vX.Y.Z` on version tags. The `fleet-image` job builds them on main pushes (measured
-  2026-11-16; identity #24, marketplace #22, ledger #23, chat #23, web #18).
-- Staging (our own cluster, behind a tunnel) follows `main-<sha>` automatically. **Prod (a
-  rented EU node behind the edge) moves only through a reviewed `gitops` PR that bumps the
-  prod overlay to a `vX.Y.Z` tag.** Never `latest`; never a `main-<sha>` in prod. (Phase 1,
-  ADR-PLT-0024: the cluster path is dormant — the only deployed component is web, a Worker;
-  proto deploys on merge, test and prod are gated hostnames.)
+- Layout (measured 2026-12-06): `edge/` (the Terraform that owns the edge), `releases/<env>.yaml`
+  (the environment record), `baseline-order.yaml`, and the `checks`/`drift`/`edge *`/`uptime`
+  workflows. There is no `apps/`, `clusters/` or `secrets/` tree: the cluster path is cancelled
+  for product hosting (ADR-PLT-0029 rev 2) and the cluster is the control plane only.
+- Images: `ghcr.io/palupgg/<service>`, tagged `main-<short-sha>` on every merge and `vX.Y.Z`
+  on version tags. Never `latest`; never a `main-<sha>` anywhere but an environment that
+  deploys on merge.
+- Environments (ADR-PLT-0028 §7–§9): proto is the churn environment and deploys on merge —
+  never promoted as a set; test has one trigger, a manual `promote test`; **prod has one
+  trigger, an annotated `vYYYY.MM.DD` tag pushed by a founder**, on the commit whose
+  `releases/prod.yaml` is the intended set.
 - ArgoCD pulls. Never `kubectl apply`, `helm install` or push-deploy from CI or an agent.
-- Secrets only as SOPS-encrypted files. Never commit decrypted values, `*.dec` files or age
-  keys; the founders hold the keys. Key material reaches pods as mounted files.
-- Before the first secret enters a cluster: cluster secret encryption on. Before the first
-  real signup: backups proven by a restore test. Before the first prod deploy: domain on the
-  edge, CI building images, node architecture decided (platform #4).
+- Secrets: a Worker secret is set with `wrangler secret put`, never a var, never the bundle
+  (ADR-PLT-0031 #4). A secret kept in a file is SOPS-encrypted; never commit a decrypted value,
+  a `*.dec` file or an age key — the founders hold the keys.
+- Before the first real signup: backups proven by a restore test. Before the first prod
+  deploy: the domain on the edge, CI building images, and `releases/prod.yaml` carrying the set
+  the tag will name (ADR-PLT-0028 §7).
 
 ## 6. Security musts
 
@@ -244,8 +257,10 @@ gates; there, review is the check (links, numbering, the name rule).
   semantic doc-truth claim C1 (`platform/docs/standards/VERIFY.md`), never a hash comparison.
 - **Rate limiting keys on the real client IP** (ADR-PLT-0010 #5): `CF-Connecting-IP` only
   from trusted peers, IPv6 grouped by /64, a bounded bucket map, no User-Agent fallback,
-  per-account login backoff. Merged in all five services (identity #9, marketplace #7,
-  ledger #7, chat #8; web issue #6 closed).
+  per-account login backoff. In every Worker this is the Rate Limiting binding, keyed on the
+  edge-set `CF-Connecting-IP` — identity, chat, marketplace, rooms and mail each declare
+  `ratelimits`, web's edge limiter is `site/wrangler.jsonc` (ADR-PLT-0031 #8, ADR-PLT-0029
+  rev 2 §3). Ledger keeps the axum baseline, the recorded per-replica exception (ADR-PLT-0005).
 - Tokens (merged, identity #16/#18): access = EdDSA JWT with `kid` (RFC 7638 thumbprint),
   `typ: at+jwt`, per-environment `iss` and `aud`. Refresh = opaque 256-bit session stored only
   as SHA-256, with family revocation and an absolute cap. The HS256 domain code is replaced:
@@ -260,7 +275,9 @@ gates; there, review is the check (links, numbering, the name rule).
   covers the sending service, and the "scoped send-only key" is the sender-restricted
   `send_email` binding — no provider API key exists).
 - CI: third-party actions pinned by full SHA; `permissions: contents: read` unless a job needs
-  more (`packages: write` only for the image push).
+  more (`packages: write` only for the image push). The org reusable workflow is pinned by SHA
+  too (ADR-PLT-0010 #3), and caller pins are bumped together in one wave, never individually
+  (`.github#45`).
 - A new surface (webhooks, websockets, uploads) updates `platform/docs/security-threat-model.md`
   in the same change set.
 
@@ -273,7 +290,7 @@ gates; there, review is the check (links, numbering, the name rule).
 | Wire contracts: ids, time, error envelope, endpoint shapes | `platform` `docs/specs/` + `*.schema.json` goldens, before the code |
 | Which service owns which data | `platform` `docs/service-architecture-2026-11-06.md` |
 | Milestone definitions of done (M0–M6) | `platform` `docs/plans/2026-11-03-build.md` |
-| Order of work and timeline (R0–R7) | `platform` `docs/roadmap.md` |
+| Order of work and timeline (R0–R9) | `platform` `docs/roadmap.md` |
 | Architecture map | `platform` `docs/architecture.md` |
 | Security posture, known limitations | `platform` `docs/security-threat-model.md` |
 | Repository layout: docs folders, code folders, root files | `platform` ADR-PLT-0013; every repository's `docs/README.md` is its own index |
@@ -299,16 +316,16 @@ Known stale text (2026-11-08; fix it, don't follow it):
 - `architecture.md` §6 and ADR-PLT-0005 #2 put manifests in the infrastructure repository;
   ADR-PLT-0009 superseded that.
 - "Secrets via environment only" (ADR-PLT-0006 #5, ADR-PLT-0008 #6) is amended for key
-  material by ADR-PLT-0010 #2.
-- ADR-PLT-0008 names an ARM node; the node architecture is still open (platform #4).
+  material by ADR-PLT-0010 #2 and for Workers by ADR-PLT-0031 #4.
 
 ## 8. The repositories
 
 Services bind `127.0.0.1` unless `<SERVICE>_BIND` says otherwise, and listen on
-`<SERVICE>_PORT`. Ingress routes `/api/<service>` to each service and `/` to web. Every service
-answers `GET /healthz` with `ok`; the four stateful services own their Postgres databases
-(measured 2026-11-16). Issue numbers are anchors as of 2026-11-16; the issue list is the live
-truth.
+`<SERVICE>_PORT`; as a Worker a service is reached over a service binding, not a port. Ingress
+routes `/api/<service>` to each component and `/` to web. Every component answers
+`GET /healthz` with `ok`. Identity, chat and marketplace own a D1 database, ledger the one
+Postgres database, rooms and mail none (measured 2026-12-06). Issue numbers are anchors as of
+2026-12-06; the issue list is the live truth.
 
 ### kernel — the shared crate
 - **Merged:** `MinorUnits` (signed i64; checked add, sub and mul; two-decimal display; no
@@ -320,10 +337,11 @@ truth.
 - **Never:** product logic, HTTP, storage, I/O beyond telemetry; git or path dependencies;
   split or rounding helpers before the M3 rounding spec.
 
-### identity — accounts and access · port 8081 · db `identity`
+### identity — accounts and access · Worker · D1 `identity` (ADR-PLT-0031)
 - **Owns:** accounts, 18+ attestation, email verification, sessions and access tokens, bans,
   the provider capability on the single account (DEC-0003 #2).
-- **Merged** (M1 complete, ADR-PLT-0010 order; Postgres since #18):
+- **Merged** (M1 complete, ADR-PLT-0010 order; Postgres until ADR-PLT-0031 moved it to a
+  Worker and D1):
   - Signup validation: attestation required, password at least 8 characters, email
     normalisation shared with login.
   - Argon2 hashing (pinned parameters); the account record with `attested_at`, `banned`,
@@ -331,18 +349,18 @@ truth.
   - Opaque sessions, EdDSA access tokens, a clock module (#16); the auth HTTP routes per the
     web contract, signup as one transaction (#18); one execution per Idempotency-Key on
     state-changing routes (#22); `/metrics` and the container image (#24).
-- **Open:** none.
+- **Open:** 6 — the issue list is the live truth.
 - **Must:** treat the access-token TTL (15 minutes) as every verifier's ban latency and record
   changes in the platform spec; mint account ids as opaque strings (`acc_<8 hex>`).
 - **Never:** store or log plaintext passwords, tokens or emails; issue an access token before
   the email is verified; let a duplicate signup replace a pending account's password; make
   refresh tokens JWTs.
 
-### marketplace — catalogue and bookings · port 8082 · db `marketplace`
+### marketplace — catalogue and bookings · Worker · D1 `marketplace` (ADR-PLT-0032)
 - **Owns:** catalogue; provider profiles and applications (verified through a state machine,
   never approved instantly); services and pricing; slot calendars; orders; reviews; search;
   follows.
-- **Merged** (M2 complete; Postgres since #16):
+- **Merged** (M2 complete; Postgres until ADR-PLT-0032 moved it to a Worker and D1):
   - Offer validation: price above 0, bundle of at least 2.
   - `quote()`, the single pricing truth: quantity 1–8, first-session-free and bundle
     promotions with every applied one reported, checked arithmetic.
@@ -351,7 +369,7 @@ truth.
   - Dev database and migrations (#16); catalogue read side — browse, categories, games,
     profile, search (#18); quote and orders per the booking web contract (#20); container
     image (#22).
-- **Open:** none.
+- **Open:** 5 — the issue list is the live truth.
 - **Must:** price only through `quote()`; derive roles from the order's own parties; at M2,
   mirror the self-dealing and slot guards as database constraints; confirm an order only
   against a non-null ledger reference (M3). Account ids are strings on the wire (booking
@@ -373,18 +391,18 @@ truth.
     buyer balance.
   - HTTP money routes per the ledger-web spec (E0.2, #24); verified webhooks and nightly
     reconciliation first cut (E0.4, #25); container image (#23).
-- **Open:** #20 E0.3 — Stripe Connect destination charges (test mode) behind the
-  payout-channel interface.
+- **Open:** 4 — #20 (Stripe Connect destination charges, the reason it stays parked) among
+  them; the issue list is the live truth.
 - **Must:** key, digest and reference (order or processor event id) every posting; reverse
   with a new posting; prove sum-zero, the trial balance, replay and divergence in tests for
   every change.
 - **Never:** update or delete an entry; accept an unbalanced posting; floor-reject a processor
   fact; hold buyer money in any form.
 
-### chat — DM threads · port 8084 · db `chat`
+### chat — DM threads · Worker · D1 `chat` + Durable Object `Thread` (ADR-PLT-0030)
 - **Owns:** buyer–provider DM threads, history, unread counts, websocket delivery,
   notifications, moderation hooks, voice messages in DMs.
-- **Merged** (HTTP live since #21; Postgres since #17):
+- **Merged** (HTTP live since #21; Postgres until ADR-PLT-0030 moved it to a Worker and D1):
   - Two distinct participants per thread.
   - Messages trimmed, non-empty, at most 400 characters, no control characters.
   - Reads guarded exactly like writes.
@@ -394,9 +412,9 @@ truth.
   - Thread persistence (#17); HTTP routes per the web contract with v1 polling (#21);
     container image (#23). web proxies `/api/chat` to the chat Worker via a service binding
     (web #92).
-- **Open:** #25 W3 — chat Worker: Durable Object per thread, D1 index, WebSocket, demo
-  guard · #6 voice messages in DMs: presigned uploads to object storage (R2), references
-  only, duration and size caps, the moderation queue (M4, DEC-0006).
+- **Open:** 7 — among them #6 voice messages in DMs: presigned uploads to object storage (R2),
+  references only, duration and size caps, the moderation queue (M4, DEC-0006); the issue list
+  is the live truth.
 - **Must:** guard every read path (websocket included) like writes; page, never truncate
   silently. Ids are opaque strings on the wire (`acc_/thr_/msg_`, `src/ids.rs`).
 - **Never:** voice in community rooms; audio bytes in the service; code from AGPL-family chat
@@ -410,9 +428,9 @@ truth.
   dataset (#54–#88); chat UI and the `/api/chat` proxy via a service binding (#92);
   workers_dev and preview URLs off — gated hostnames only (#90); `noindex` and route map
   audit (#89); `/healthz`, the baseline plus security headers. Deployed: `proto.palup.gg`,
-  `test.palup.gg` and the IP-gated prod apex `palup.gg` (each answered 200 on 2026-11-16).
-- **Open:** #93 visual parity with the reference design. Name clearance is a founder gate
-  before any public, indexable page.
+  `test.palup.gg` and the IP-gated prod apex `palup.gg` (each answered 200 on 2026-12-06).
+- **Open:** 22 — name clearance is a founder gate before any public, indexable page; the issue
+  list is the live truth.
 - **Must:** keep the working-name marker and `noindex` until clearance; take every datum from
   a service over HTTP; keep the CSP strict.
 - **Never:** a database or `*_DATABASE_URL`; pricing, authorisation or money logic; a client
@@ -420,22 +438,21 @@ truth.
   filters); a CSP exception without an ADR; candidate brand names anywhere.
 
 ### gitops — the deployment truth
-- **Is:** ArgoCD applications, overlays and encrypted secrets for staging and prod (§5).
-- **State** (measured 2026-11-16): edge Terraform — zone deny-by-default IP allowlist (#30),
-  tunnel ingress and the API hostname (E1.6, #38), R2 attachment buckets (#39), prod apex
-  `palup.gg` as an IP-gated Worker custom domain (#26); the environment record and the
-  `baseline` workflow (#41, green run 43943569135); chat row and D1 names (#43). The cluster
-  path is dormant in phase 1 (ADR-PLT-0024); web deploys as a Worker.
+- **Is:** the edge Terraform (`edge/`, ADR-PLT-0020), the environment record
+  (`releases/<env>.yaml`), the baseline order, and the `checks`/`drift`/`edge *`/`uptime`
+  workflows (§5). The cluster path is cancelled for product hosting (ADR-PLT-0029 rev 2).
+- **State** (measured 2026-12-06): the record lags live — identity and chat read `unknown`,
+  rooms and mail have no row, only web reads `deployed`; `edge plan`, `edge audit` and
+  `edge drift` are red on the S3 state signature (47704412710, 47655636020, 47657008429).
 - **Must:** change prod only by a reviewed tag bump; keep every secret encrypted.
 - **Never:** plaintext secrets or age keys; cluster infrastructure (it lives outside this
   org); push-deploy scripts.
 
 ### platform — the technical record
-- **Is:** ADR-PLT-0001 to 0013, the architecture map, the roadmap, the build plan, the
-  data-ownership note, contract specs and goldens, the threat model, diagrams. Documentation
-  only.
-- **Open:** #2 contract specs and goldens · #3 infrastructure runbook · #4 node architecture
-  (x86 or ARM).
+- **Is:** ADR-PLT-0001 to 0044 (43 files; 0026 unused), the architecture map, the roadmap, the
+  build plan, the data-ownership note, contract specs and goldens, the threat model, diagrams.
+  Documentation only.
+- **Open:** 9 — the issue list is the live truth.
 - **Must:** record a decision before the code that needs it; supersede or amend with a new
   ADR; keep `architecture.md` and `roadmap.md` current when a decision changes; cite DECs,
   never restate them.
@@ -449,6 +466,35 @@ truth.
 - **Never:** code; executed contracts, invoices, identity or bank documents, personal data,
   credentials; technical implementation detail; competitor names.
 
+### rooms — live rooms · Worker · zero databases (ADR-PLT-0021 rev 2)
+- **Owns:** on-demand ephemeral live rooms: a `Room` Durable Object per room, destroyed with its
+  data on close, and the singleton `Lobby` DO as the only persistent state. No database, no
+  migration directory, no `ROOMS_DATABASE_URL`, ever.
+- **Merged:** the room wire per `platform/docs/specs/rooms-web.md` with its goldens vendored and
+  pinned; join tokens minted and verified with the `ROOMS_TOKEN_KEY` Worker secret; a
+  dispatch-only deploy on the org code-Worker ladder; reachable only through web's `ROOMS`
+  binding (measured 2026-12-06: `/api/rooms/healthz` 200 `ok` through proto).
+- **Open:** 11 — among them the lounge wire (v2/v3), moderation, and a red local workerd gate;
+  the issue list is the live truth.
+- **Must:** keep a room's data in its own DO and the lobby the only state that outlives a room;
+  mint and verify every join token; keep the demo guard on until identity's tokens reach it.
+- **Never:** a database, a migration directory or a hostname of its own; a room that outlives
+  its close without a recorded decision (rooms #69); community-room voice in place of one.
+
+### mail — the transactional sender · Worker · no hostname
+- **Owns:** the only component that talks to the email provider: the delivery contract
+  (`platform/docs/specs/mail-delivery.md`), reached only over identity's `EMAIL` binding.
+- **Merged:** ADR-PLT-0034 as amended by ADR-PLT-0040 — Cloudflare Email Sending through a
+  `send_email` binding, so no provider API key exists anywhere; `MAIL_KV` keeps
+  `sent:<event_id>` records and counters only; first green proto deploy 47704975736
+  (2026-12-06).
+- **Open:** 3 — among them arming `MAIL_ENABLED` and the recipient allowlist, and a cancelled
+  workerd gate; the issue list is the live truth.
+- **Must:** carry `x-mail-key` on every request; arm the kill switch only by the exact string
+  `true`; keep the recipient allowlist in a Worker secret because it holds addresses.
+- **Never:** a provider API key or SDK; a second sender; an address, account id or token in
+  `MAIL_KV`; a hostname that answers mail; a route that renders mail.
+
 ## 9. What stays local
 
 The section below `fleet:end` holds only what is true of this repository alone: commands or
@@ -458,9 +504,9 @@ their issue number. It never repeats this block. Also local, never copied in her
 | Repository | Stays local |
 |---|---|
 | every repository | `docs/README.md`, its own document index (ADR-PLT-0013): local documents only, fleet-wide records stay in `platform` |
-| every code repository | `FEATURES.md`, `THIRD-PARTY.md`, `README.md` (port, environment names), `scripts/check-boundaries.sh` (identical in all six; change together), `rust-toolchain.toml` |
+| every code repository | `FEATURES.md`, `THIRD-PARTY.md`, `README.md` (port, environment names), `scripts/check-boundaries.sh` (identical in all eight; change together — during a sync wave two versions may legitimately exist until the wave lands), `rust-toolchain.toml` |
 | kernel | prerequisites (`rustup`, `jq`), the release checklist |
-| identity, marketplace, ledger, chat, web | nothing beyond the files above |
+| identity, marketplace, ledger, chat, web, rooms, mail | nothing beyond the files above |
 | gitops | overlay and secrets conventions, the promotion-PR template |
 | platform | ADR and spec templates (`docs/templates/`), numbering, supersession |
 | headquarters | the DEC template, the folder map, what never lives there |
