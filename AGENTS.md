@@ -1,4 +1,4 @@
-<!-- fleet:begin source=PalupGG/platform@main sha256=ad43e70d26b22651 · edit in PalupGG/platform, never here · local rules go below fleet:end -->
+<!-- fleet:begin source=PalupGG/platform@main sha256=d1011af626dc34e9 · edit in PalupGG/platform, never here · local rules go below fleet:end -->
 # AGENTS.md — PalupGG fleet
 
 PalupGG is a marketplace where adults book paid one-to-one gaming sessions with verified
@@ -10,40 +10,40 @@ Everything above `fleet:end` is one block, distributed to the other repositories
 
 Read, in order: this block → the local section → `FEATURES.md` (code repositories) → your issue.
 
-State, measured 2026-12-06 — one claim per line, each checkable by a command (workflow runs:
+State, measured 2026-12-16 — one claim per line, each checkable by a command (workflow runs:
 `gh run list -R PalupGG/<repo> --branch main`; releases: `gitops/releases/<env>.yaml`; PRs:
 `gh pr view`; hostnames: `curl -sI`):
 
 - CI gates PRs and main pushes in every code repository; green on `main` today in kernel,
-  identity, marketplace, ledger, web and mail (kernel `ci` 47662371686; identity `ci`
-  47687086589, `flow` 47687086271 and `deploy` 47678363950; marketplace `ci` 47685179998 and
-  `deploy-proto` 47654190556; ledger `ci` 47690635435, `d1` 47690635284 and `e2e` 47690635430;
-  web `ci` 47687842334 and `site` 47687842387; mail `ci` 47691012975 and `deploy` 47704975736).
-- Red or not running on `main` today, named: chat's `deploy` fails at "Upload Worker Version"
-  (47691206211; its `ci` 47690106805 is green); rooms' `ci` was cancelled at `Gate — tests`
-  (47258833241; its `deploy` 47654258587 is green); `.github`'s `selftest` fails at
-  `Gate — boundary selftest` and `image-compose-check` at "Build static release binary"
-  (47705646293); gitops' `edge plan`, `edge audit` and `edge drift` fail on the S3 state
-  signature before any Terraform diff (47704412710, 47655636020, 47657008429); console has no
-  `main` run yet.
-- Six components run as Workers (ADR-PLT-0029 rev 2): web serves the three hostnames;
+  identity, marketplace, ledger, chat, web, rooms and mail (latest runs 2026-12-16: kernel `ci`
+  49807110943; identity `deploy` 49809486210, `ci` 49803821455 and `flow` 49803821229;
+  marketplace `deploy-proto` 49815810568 and `ci` 49810225254; ledger `ci` 49813236648, `d1`
+  49813235638 and `e2e` 49813236333; chat `deploy` 49812616646 and `ci` 49805874659; web `ci`
+  49812381211 and `site` 49695903001; rooms `ci` 49816334514 and `deploy` 49815828594; mail
+  `ci` 49805408287 and `deploy` 49809507879). Console's `wrangler-dev` is green (49811892736).
+- Red or not running on `main` today, named: `.github`'s `selftest` fails (49809492134); gitops'
+  `edge apply` fails at `apply (test)` (49268039478, 2026-12-14; its two 2026-12-13 runs are
+  green); console's `deploy` fails at `guard` (latest main run 49797444538). The other edge
+  workflows (`plan`, `audit`, `drift`) are green (48900860781, 49683081709, 49684838496).
+- Eight components run as Workers (ADR-PLT-0029 rev 2): web serves the three hostnames;
   identity, chat, marketplace and rooms have no hostname of their own (ADR-PLT-0027) and ride
-  web's `IDENTITY`, `CHAT`, `MARKETPLACE` and `ROOMS` service bindings
+  web's `IDENTITY`, `CHAT`, `MARKETPLACE`, `ROOMS` and `LEDGER` service bindings
   (`site/wrangler.jsonc`); mail has none at all and is reached only through identity's `EMAIL`
-  binding. Measured 2026-12-06: `/api/chat/healthz`, `/api/marketplace/healthz` and
-  `/api/rooms/healthz` answer 200 `ok` through proto.
+  binding; console has no web route. Measured 2026-12-16: `/api/chat/healthz`,
+  `/api/marketplace/healthz`, `/api/rooms/healthz` and `/api/ledger/healthz` answer 200 `ok`
+  through proto.
 - `proto.palup.gg`, `test.palup.gg` and the IP-gated apex `palup.gg` answer `/healthz` with
   200 and carry `x-robots-tag: noindex` (checked 2026-12-06); prod's one trigger is an annotated
   `vYYYY.MM.DD` tag in gitops (ADR-PLT-0028 §7) — no gitops tag exists yet.
-- Data planes: D1 for identity, chat and marketplace (ADR-PLT-0031, 0030, 0032 — marketplace's
-  `wrangler.toml` declares `[[d1_databases]]` over SQLite-dialect migrations); Durable Objects
+- Data planes: D1 for identity, chat and marketplace (ADR-PLT-0031, 0030, 0032); Durable Objects
   for chat (`Thread`) and rooms (`Room`, `Lobby`); rooms holds no database and mail none at all
-  (`MAIL_KV` keeps send records and counters, never an address). Ledger is the one Postgres
-  service and stays parked off the live path (ledger #20).
+  (`MAIL_KV` keeps send records and counters, never an address). Ledger's money routes now run
+  as a Worker on D1 (ADR-PLT-0046; ledger#89 merged); the Stripe Connect destination-charge
+  slice (ledger #20) remains open.
 - `gitops/releases/<env>.yaml` carries `desired` and `observed` per component
   (ADR-PLT-0028 §4; `baseline-order.yaml` fixes the promotion order, §6); the nightly drift job
-  now runs its live compare (47640555224) but no workflow writes the record, so rows lag live —
-  identity and chat read `unknown`, rooms and mail have no row, and only web reads `deployed`.
+  runs its live compare but no workflow writes the record, so rows lag live — identity, chat,
+  console and ledger read `unknown`, rooms and mail have no row, and only web reads `deployed`.
 - Eight code repositories (kernel, identity, marketplace, ledger, chat, web, rooms, mail) build
   on one toolchain (`rust-toolchain.toml`: 1.98.1); the seven consumers pin kernel `v0.2.0`
   (`tag =` in each `Cargo.toml`) and `v0.2.0` is the newest tag (checked 2026-12-06).
